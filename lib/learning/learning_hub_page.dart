@@ -133,6 +133,9 @@ class _LearningHubPageState extends State<LearningHubPage> {
       }
       // Haptic/click cue: Nara has stopped talking, the microphone is open.
       await guide.signalListeningReady();
+      // Jeda stabilisasi sebelum recognizer menyala agar kata pertama
+      // pengguna tidak tertelan sisa ucapan atau bunyi kue.
+      await settleBeforeListening();
       final result = await guide.listenOnce(
         timeout: const Duration(seconds: 30),
         preferServerTranscription: true,

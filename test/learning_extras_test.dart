@@ -42,6 +42,64 @@ void main() {
     },
   );
 
+  test('keempat pilihan setiap soal seimbang panjangnya dan kunci jawaban tersebar', () {
+    for (final question in [...pretestQuestions, ...posttestQuestions]) {
+      final wordCounts = question.options
+          .map((option) => option.trim().split(RegExp(r'\s+')).length)
+          .toList();
+      final shortest = wordCounts.reduce((a, b) => a < b ? a : b);
+      final longest = wordCounts.reduce((a, b) => a > b ? a : b);
+      expect(
+        longest - shortest,
+        lessThanOrEqualTo(2),
+        reason: '${question.prompt} → $wordCounts',
+      );
+      expect(shortest, greaterThanOrEqualTo(2), reason: question.prompt);
+    }
+
+    // Posisi jawaban benar disebar supaya siswa tidak bisa menebak selalu
+    // opsi yang sama.
+    expect(
+      {
+        ...pretestQuestions.map((question) => question.correctIndex),
+        ...posttestQuestions.map((question) => question.correctIndex),
+      },
+      {0, 1, 2, 3},
+    );
+    // Tes alur menjawab soal pertama pretest dengan opsi pertama.
+    expect(pretestQuestions.first.correctIndex, 0);
+  });
+
+  testWidgets('halaman materi tidak lagi menampilkan banner placeholder', (
+    WidgetTester tester,
+  ) async {
+    await _signIn(tester);
+    final materialsButton = find.widgetWithText(FilledButton, 'Lihat Materi');
+    await _scrollTo(tester, materialsButton);
+    await tester.tap(materialsButton);
+    await tester.pumpAndSettle();
+
+    final moduleCard = find.byKey(
+      ValueKey('module-card-${learningModules.first.id}'),
+    );
+    await _scrollTo(tester, moduleCard);
+    await tester.tap(moduleCard);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('module-detail-title')), findsOneWidget);
+    expect(find.text('Tujuan belajar'), findsOneWidget);
+    expect(
+      find.textContaining('Ilustrasi khusus belum tersedia'),
+      findsNothing,
+      reason: 'banner ilustrasi placeholder sudah dihapus',
+    );
+    expect(
+      find.textContaining('Video bahasa isyarat khusus belum tersedia'),
+      findsNothing,
+      reason: 'kotak kuning placeholder sudah dihapus',
+    );
+  });
+
   test('katalog menyediakan satu video YouTube dan ringkasan teks untuk setiap modul video', () {
     expect(learningVideos, hasLength(6));
     expect(learningVideos.map((video) => video.moduleId).toSet(), hasLength(6));

@@ -38,6 +38,13 @@ class VoiceRecognitionResult {
   final String? transcript;
 }
 
+/// Jeda stabilisasi antara ucapan/kue mikrofon Nara dan recognizer benar-benar
+/// dimulai. Membuka recognizer seketika membuatnya masih mendengar sisa audio
+/// TTS (atau klik kue) sehingga kata pertama pengguna terpotong; setiap giliran
+/// mendengarkan menunggu di sini lebih dulu.
+Future<void> settleBeforeListening() =>
+    Future<void>.delayed(const Duration(milliseconds: 450));
+
 /// Owns the app's single TTS engine and voice-input session.
 ///
 /// Speech recognition is only initialized by an explicit user action. A false
@@ -72,11 +79,17 @@ class VoiceGuide extends ChangeNotifier {
   AudioRecorder? _recorder;
   final WhisperController _whisper = WhisperController();
   String? _preferredVoiceName;
+  // The Indonesian voice Nara actually handed to the TTS engine. It is kept so
+  // every later setLanguage('id-ID') can be followed by the same setVoice.
+  Map<String, String>? _activeVoice;
   List<Map<String, String>>? _availableVoices;
   Future<bool>? _initialization;
   Future<void>? _voiceSetup;
   Future<void> _speechQueue = Future<void>.value();
   int _speechGeneration = 0;
+  // Bumped by every speak() so a prompt that is still waiting can be retired
+  // the moment a newer prompt takes over the engine.
+  int _speechSequence = 0;
   // Web Speech API recovery state: see _handleBlockedSpeech.
   bool _speechStarted = false;
   Timer? _speechStartWatchdog;
@@ -1110,10 +1123,23 @@ class VoiceGuide extends ChangeNotifier {
     }
   }
 
-  /// Speaks through the one app-wide TTS engine. Normal prompts are serialized
-  /// so status updates or follow-up prompts cannot cut off the current phrase.
+  /// Speaks through the one app-wide TTS engine.
+  ///
+  /// Only one utterance may own the engine at a time. A new prompt stops
+  /// whatever the platform is still playing and retires every older prompt
+  /// that is still waiting in the queue, so two sentences are never heard on
+  /// top of each other. Prompts Nara reads one after another are unaffected:
+  /// each one is awaited by its caller, so by the time the next prompt is
+  /// issued the previous one has already finished.
   Future<void> speak(String text) {
     if (_disposed || text.trim().isEmpty) return Future<void>.value();
+    // Retire every prompt queued before this one: they return without ever
+    // reaching the platform when their turn comes.
+    final sequence = ++_speechSequence;
+    // Stop is issued, never awaited. Callers must not hang on a channel reply
+    // that some platforms never send; the queue below is what this method
+    // waits on, and the platform stop is what cuts an utterance in progress.
+    unawaited(_ignoreTtsError(_tts.stop()));
     final generation = _speechGeneration;
     final previous = _speechQueue;
     final done = Completer<void>();
@@ -1121,9 +1147,15 @@ class VoiceGuide extends ChangeNotifier {
     return () async {
       try {
         await previous;
-        if (_disposed || generation != _speechGeneration) return;
+        if (_disposed || sequence != _speechSequence) return;
+        if (generation != _speechGeneration) return;
         await (_voiceSetup ??= _configureVoice());
-        if (_disposed || generation != _speechGeneration) return;
+        if (_disposed || sequence != _speechSequence) return;
+        if (generation != _speechGeneration) return;
+        // One voice profile only: re-state it right before speaking so an
+        // earlier setLanguage (or a browser default that changed) can never
+        // leave Nara talking with a substitute local voice.
+        _reapplyActiveVoice();
         _lastSpokenText = text;
         _speechPaused = false;
         _speechPlaying = true;
@@ -1306,10 +1338,29 @@ class VoiceGuide extends ChangeNotifier {
     speakFromUserGesture(pending);
   }
 
+  /// Restores the Indonesian voice Nara settled on after a call that makes the
+  /// browser pick one by itself.
+  ///
+  /// flutter_tts' `setLanguage` answers by assigning the *first* voice it
+  /// lists for that language. On Windows Chromium that is the offline
+  /// Microsoft voice, so a greeting issued through [speakFromUserGesture]
+  /// would silently drop Google Bahasa Indonesia and come out robotic. Every
+  /// `setLanguage('id-ID')` is therefore followed by this re-selection.
+  void _reapplyActiveVoice() {
+    final voice = _activeVoice;
+    if (voice == null || voice['default'] == 'true') return;
+    unawaited(_ignoreTtsError(_tts.setVoice(voice)));
+  }
+
   /// Starts speech from a user gesture, before async setup can cause a
   /// browser to reject it as autoplay.
   void speakFromUserGesture(String text) {
     if (_disposed || text.trim().isEmpty) return;
+    // The app-wide pointer listener replays a browser-blocked greeting from
+    // the very same touch that presses a button. Speaking the identical text
+    // a second time would cut it off and start over, which the learner hears
+    // as a doubled voice, so the replay alone carries the gesture.
+    if (_speechPlaying && _lastSpokenText == text) return;
     // Keep browser autoplay activation synchronous with this user gesture.
     _speechGeneration++;
     // A browser may never complete an autoplay-blocked utterance. Detach the
@@ -1327,6 +1378,7 @@ class VoiceGuide extends ChangeNotifier {
     // surface as unhandled async errors that could break the calling screen.
     unawaited(_ignoreTtsError(_tts.stop()));
     unawaited(_ignoreTtsError(_tts.setLanguage('id-ID')));
+    _reapplyActiveVoice();
     unawaited(_ignoreTtsError(_tts.setSpeechRate(_speechRate)));
     unawaited(_ignoreTtsError(_tts.setPitch(1.05)));
     unawaited(_ignoreTtsError(_tts.setVolume(1)));
@@ -1350,6 +1402,9 @@ class VoiceGuide extends ChangeNotifier {
       return;
     }
     _preferredVoiceName = voice['name'];
+    // Releasing the explicit selection leaves `setLanguage('id-ID')` in charge
+    // of the voice, which is exactly what "Bawaan perangkat" asks for.
+    _activeVoice = voice['default'] == 'true' ? null : voice;
     try {
       await _tts.setLanguage('id-ID');
       if (voice['default'] != 'true') await _tts.setVoice(voice);
@@ -1416,7 +1471,8 @@ class VoiceGuide extends ChangeNotifier {
           (voice) =>
               voice['default'] != 'true' &&
               _isFeminineVoice(voice) &&
-              !_isMasculineVoice(voice),
+              !_isMasculineVoice(voice) &&
+              !_isRoboticLocalVoice(voice),
         )
         .toList();
     if (candidates.isEmpty) return;
@@ -1425,20 +1481,44 @@ class VoiceGuide extends ChangeNotifier {
     );
     final selected = candidates.first;
     _preferredVoiceName = selected['name'];
+    _activeVoice = selected;
     try {
       await _tts.setLanguage('id-ID');
       await _tts.setVoice(selected);
     } catch (_) {}
   }
 
+  /// The offline Indonesian voices Windows installs (Microsoft Ardi, the
+  /// `x-ide`/`x-dfz` variants, ...) are audibly robotic next to the online
+  /// Indonesian voices. Nara never selects one while a better voice exists;
+  /// when nothing else is installed the browser default is used, which is the
+  /// same voice those entries would have resolved to anyway.
+  bool _isRoboticLocalVoice(Map<String, String> voice) {
+    final name = (voice['name'] ?? '').toLowerCase();
+    return name.contains('andika') ||
+        name.contains('ardi') ||
+        name.contains('id-id-x-ide') ||
+        name.contains('id-id-x-dfz');
+  }
+
+  /// Ranks the Indonesian voices Nara may speak with.
+  ///
+  /// Google Bahasa Indonesia wins outright: it is the clearest Indonesian
+  /// voice Chromium exposes on Windows and it is the voice Nara is profiled
+  /// for. Feminine voices follow, then any other non-robotic Indonesian voice.
   int _voicePreferenceScore(Map<String, String> voice) {
     final name = (voice['name'] ?? '').toLowerCase();
     var score = _isFeminineVoice(voice) ? 100 : 0;
     if (_isMasculineVoice(voice)) score -= 100;
+    if (name.contains('google') && name.contains('bahasa indonesia')) {
+      score += 1000;
+    } else if (name.contains('google')) {
+      score += 500;
+    }
     if (name.contains('id-id-x-idc')) score += 200;
     if (name.contains('bahasa indonesia')) score += 80;
     if (name.contains('natural') || name.contains('neural')) score += 20;
-    if (name.contains('google')) score += 10;
+    if (_isRoboticLocalVoice(voice)) score -= 500;
     return score;
   }
 
@@ -1523,23 +1603,24 @@ class VoiceGuide extends ChangeNotifier {
     try {
       await _tts.setLanguage('id-ID');
       final voices = await availableIndonesianVoices();
-      if (voices.isNotEmpty) {
-        final preferred = voices
-            .where(
-              (voice) =>
-                  voice['name'] == _preferredVoiceName &&
-                  voice['default'] != 'true' &&
-                  _isFeminineVoice(voice) &&
-                  !_isMasculineVoice(voice),
-            )
-            .toList();
-        final femaleIndonesian =
+      // "Bawaan perangkat" is an explicit request for the browser default, so
+      // nothing is forced after setLanguage in that case.
+      final keepDeviceDefault =
+          _preferredVoiceName == 'Bawaan perangkat (Bahasa Indonesia)';
+      if (keepDeviceDefault) _activeVoice = null;
+      if (!keepDeviceDefault && voices.isNotEmpty) {
+        // Google Bahasa Indonesia first, then the saved preference, then the
+        // best remaining feminine Indonesian voice. Offline Windows voices
+        // take no part in this list, so Nara never falls back to a robotic
+        // one; when nothing usable is installed the browser default is kept,
+        // which is the only voice the device has left.
+        final usable =
             voices
                 .where(
                   (voice) =>
                       voice['default'] != 'true' &&
-                      _isFeminineVoice(voice) &&
-                      !_isMasculineVoice(voice),
+                      !_isMasculineVoice(voice) &&
+                      !_isRoboticLocalVoice(voice),
                 )
                 .toList()
               ..sort(
@@ -1547,17 +1628,25 @@ class VoiceGuide extends ChangeNotifier {
                     _voicePreferenceScore(b)
                         .compareTo(_voicePreferenceScore(a)),
               );
+        final preferred = usable
+            .where(
+              (voice) =>
+                  voice['name'] == _preferredVoiceName &&
+                  _isFeminineVoice(voice),
+            )
+            .toList();
         final selected = preferred.isNotEmpty
             ? preferred.first
-            : femaleIndonesian.firstOrNull;
+            : usable.firstOrNull;
         if (selected != null) {
+          _activeVoice = selected;
           await _tts.setVoice(selected);
           if (kDebugMode) {
             debugPrint('Nara TTS voice selected: ${selected['name']}');
           }
         } else if (kDebugMode) {
           debugPrint(
-            'Nara TTS: no explicitly feminine Indonesian voice is installed; '
+            'Nara TTS: no usable Indonesian voice is installed; '
             'available=${voices.map((voice) => voice['name']).join(' | ')}',
           );
         }
@@ -1675,4 +1764,33 @@ int? matchVoiceAnswer(String raw, List<String> options) {
     return null;
   }
   return scores.indexOf(best);
+}
+
+/// Menormalkan ucapan menjadi kata-kata kecil tanpa tanda baca, agar kata
+/// kunci perintah dapat dicocokkan dengan cara yang sama di semua halaman.
+String _normalizeVoiceCommand(String raw) => raw
+    .toLowerCase()
+    .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
+
+/// True when the learner asks to move on after answering: "lanjut",
+/// "lanjutkan", "berikutnya", "soal berikutnya", "selanjutnya", or "next".
+/// Shared by the pretest, posttest, and quiz pages so one spoken keyword
+/// always runs the same "go to the next question" action.
+bool wantsNextQuestion(String raw) {
+  final words = _normalizeVoiceCommand(raw);
+  if (words.isEmpty) return false;
+  const keywords = {'lanjut', 'lanjutkan', 'berikutnya', 'selanjutnya', 'next'};
+  return words.split(' ').any(keywords.contains);
+}
+
+/// True when the learner asks to finish: "selesai", "selesaikan", or
+/// "periksa". Callers only honour this on the last question, where it opens
+/// the review or the results screen.
+bool wantsToFinish(String raw) {
+  final words = _normalizeVoiceCommand(raw);
+  if (words.isEmpty) return false;
+  const keywords = {'selesai', 'selesaikan', 'periksa'};
+  return words.split(' ').any(keywords.contains);
 }

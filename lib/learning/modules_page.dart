@@ -389,6 +389,9 @@ class _AnnounceAvailableModulesState extends State<_AnnounceAvailableModules> {
     // Haptic/click cue: Nara has stopped listing choices, the microphone is
     // open for the answer.
     await widget.voiceGuide.signalListeningReady();
+    // Jeda stabilisasi: kue mikrofon harus benar-benar selesai sebelum
+    // recognizer menyala, supaya kata pertama tidak terpotong.
+    await settleBeforeListening();
     final result = await widget.voiceGuide.listenOnce(
       timeout: const Duration(seconds: 30),
       preferServerTranscription: true,

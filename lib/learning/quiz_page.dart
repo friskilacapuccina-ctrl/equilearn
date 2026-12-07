@@ -81,10 +81,16 @@ class _QuizPageState extends State<QuizPage> {
   }
 
   /// Tap on empty screen space: starts (or restarts) the microphone without
-  /// hunting for the small microphone button. Answer buttons and other
-  /// controls win the gesture arena first, so their taps never land here.
+  /// hunting for the small microphone button. Once an answer is chosen the
+  /// same tap waits for the "lanjut" keyword instead. Answer buttons and
+  /// other controls win the gesture arena first, so their taps never land
+  /// here.
   Future<void> _handleScreenTap() async {
-    if (_isComplete || _isListeningForVoice || _selectedIndex != null) return;
+    if (_isComplete || _isListeningForVoice) return;
+    if (_selectedIndex != null) {
+      await _listenForNextCommand();
+      return;
+    }
     await _listenForAnswer();
   }
 
@@ -93,6 +99,7 @@ class _QuizPageState extends State<QuizPage> {
   Future<void> _listenForAnswer() async {
     if (_isListeningForVoice || _selectedIndex != null || !mounted) return;
     final listeningTurn = ++_voiceTurn;
+    int? acceptedIndex;
     setState(() {
       _isListeningForVoice = true;
       _voiceHint = 'Nara sedang menyiapkan mikrofon.';
@@ -103,6 +110,7 @@ class _QuizPageState extends State<QuizPage> {
       // gesture. The service/backend remains the fallback if the browser
       // recognizer is unavailable.
       final permission = await _voiceGuide.prepareListening();
+      if (!mounted || listeningTurn != _voiceTurn) return;
       if (permission != VoiceStatus.idle) {
         final message = _voiceGuide.messageFor(permission);
         if (mounted) setState(() => _voiceHint = message);
@@ -115,6 +123,9 @@ class _QuizPageState extends State<QuizPage> {
       if (!mounted || listeningTurn != _voiceTurn) return;
       // Haptic/click cue: Nara has stopped talking, the microphone is open.
       await _voiceGuide.signalListeningReady();
+      // Jeda stabilisasi: beri waktu kue mikrofon selesai sebelum recognizer
+      // menyala, agar kata pertama pengguna tidak terpotong.
+      await settleBeforeListening();
       final outcome = await _voiceGuide.listenOnce(
         timeout: const Duration(seconds: 15),
       );
@@ -143,12 +154,16 @@ class _QuizPageState extends State<QuizPage> {
         return;
       }
       setState(() => _voiceHint = 'Nara berhenti mendengarkan.');
-      await _selectAnswer(index);
+      acceptedIndex = index;
     } finally {
       if (mounted && listeningTurn == _voiceTurn) {
         setState(() => _isListeningForVoice = false);
       }
     }
+    // Konfirmasi dan tawaran "lanjut" berjalan setelah giliran mendengarkan
+    // benar-benar selesai, agar penawaran berikutnya tidak dianggap bagian
+    // dari giliran yang sama.
+    await _selectAnswer(acceptedIndex);
   }
 
   Future<void> _cancelVoiceAnswer() async {
@@ -180,6 +195,7 @@ class _QuizPageState extends State<QuizPage> {
     if (speakFeedback) await _voiceGuide.cancelListening();
     final isCorrect = index == _question.correctIndex;
     if (speakFeedback) await _speakFeedback(isCorrect);
+    if (speakFeedback) await _offerNextCommand();
   }
 
   Future<void> _speakFeedback(bool isCorrect) async {
@@ -189,6 +205,84 @@ class _QuizPageState extends State<QuizPage> {
     await _voiceGuide.speak(message);
   }
 
+  String _nextCommandPrompt() =>
+      _questionIndex == widget.module.questions.length - 1
+      ? 'Ucapkan selesai untuk melihat hasil.'
+      : 'Ucapkan lanjut untuk ke soal berikutnya.';
+
+  /// After the feedback Nara offers the keyword that moves the quiz forward
+  /// and opens the microphone for it when that cannot prompt for permission.
+  Future<void> _offerNextCommand() async {
+    if (!mounted || _isComplete) return;
+    await _voiceGuide.speak(_nextCommandPrompt());
+    await _maybeListenForNextCommand();
+  }
+
+  Future<void> _maybeListenForNextCommand() async {
+    if (!mounted || !_isCurrentRoute || _isComplete) return;
+    if (_isListeningForVoice || _selectedIndex == null) return;
+    if (!await _voiceGuide.canStartListeningAutomatically()) return;
+    if (!mounted || !_isCurrentRoute || _isComplete) return;
+    await _listenForNextCommand();
+  }
+
+  /// Waits for "lanjut"/"berikutnya"/"soal selanjutnya", or "selesai" on the
+  /// last question, and runs the same action as the Soal Berikutnya button.
+  Future<void> _listenForNextCommand() async {
+    if (_isListeningForVoice || _isComplete || !mounted) return;
+    if (_selectedIndex == null) return;
+    final listeningTurn = ++_voiceTurn;
+    setState(() {
+      _isListeningForVoice = true;
+      _voiceHint = 'Nara menunggu perintah lanjut atau selesai.';
+    });
+    try {
+      final permission = await _voiceGuide.prepareListening();
+      if (!mounted || listeningTurn != _voiceTurn) return;
+      if (permission != VoiceStatus.idle) {
+        final message = _voiceGuide.messageFor(permission);
+        setState(() => _voiceHint = message);
+        await _voiceGuide.speak(message);
+        return;
+      }
+      await _voiceGuide.speak(_nextCommandPrompt());
+      if (!mounted || listeningTurn != _voiceTurn) return;
+      await _voiceGuide.signalListeningReady();
+      await settleBeforeListening();
+      final outcome = await _voiceGuide.listenOnce(
+        timeout: const Duration(seconds: 15),
+      );
+      if (!mounted || listeningTurn != _voiceTurn) return;
+      if (outcome.status == VoiceStatus.cancelled) {
+        setState(
+          () => _voiceHint = _voiceGuide.messageFor(VoiceStatus.cancelled),
+        );
+        return;
+      }
+      if (outcome.status != VoiceStatus.recognized) {
+        final message = _voiceGuide.messageFor(outcome.status);
+        setState(() => _voiceHint = message);
+        await _voiceGuide.speak(message);
+        return;
+      }
+      final words = outcome.transcript ?? '';
+      final isLast = _questionIndex == widget.module.questions.length - 1;
+      if (wantsNextQuestion(words) || (isLast && wantsToFinish(words))) {
+        setState(() => _voiceHint = 'Nara berhenti mendengarkan.');
+        await _continue();
+        return;
+      }
+      setState(() => _voiceHint = 'Nara belum mengenali perintah itu.');
+      await _voiceGuide.speak(
+        'Nara belum mengenali perintah itu. ${_nextCommandPrompt()}',
+      );
+    } finally {
+      if (mounted && listeningTurn == _voiceTurn) {
+        setState(() => _isListeningForVoice = false);
+      }
+    }
+  }
+
   Future<void> _continue() async {
     if (_selectedIndex == null) return;
     _voiceTurn++;
@@ -196,7 +290,11 @@ class _QuizPageState extends State<QuizPage> {
     if (_questionIndex == widget.module.questions.length - 1) {
       final finalScore = _correctAnswers;
       widget.progress.recordResult(widget.module.id, finalScore);
-      setState(() => _isComplete = true);
+      setState(() {
+        _isComplete = true;
+        _isListeningForVoice = false;
+        _voiceHint = null;
+      });
       await _voiceGuide.speak(
         'Kuis selesai! Skormu $_correctAnswers dari ${widget.module.questions.length}. Hebat, kamu sudah berusaha!',
       );

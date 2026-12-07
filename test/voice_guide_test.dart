@@ -4,9 +4,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:equilearn/learning/voice_guide.dart';
+import 'package:equilearn/learning/assessment_page.dart';
 import 'package:equilearn/learning/learning_content.dart';
 import 'package:equilearn/learning/learning_progress.dart';
 import 'package:equilearn/learning/quiz_page.dart';
+import 'package:equilearn/learning/video_pages.dart';
 import 'package:equilearn/main.dart';
 // ignore: depend_on_referenced_packages
 import 'package:speech_to_text_platform_interface/speech_to_text_platform_interface.dart';
@@ -494,6 +496,163 @@ void main() {
     await speech;
     await guide.disposeVoiceGuide();
   });
+
+  test('perintah suara lanjut dan selesai dikenali dengan tepat', () {
+    expect(wantsNextQuestion('lanjut'), isTrue);
+    expect(wantsNextQuestion('lanjut ke soal berikutnya'), isTrue);
+    expect(wantsNextQuestion('soal selanjutnya'), isTrue);
+    expect(wantsNextQuestion('berikutnya'), isTrue);
+    expect(wantsNextQuestion('pilihan satu'), isFalse);
+    expect(wantsNextQuestion(''), isFalse);
+    expect(wantsToFinish('selesai'), isTrue);
+    expect(wantsToFinish('sudah selesai'), isTrue);
+    expect(wantsToFinish('lanjut'), isFalse);
+    expect(wantsToFinish('  '), isFalse);
+  });
+
+  testWidgets('pretest menawarkan perintah lanjut begitu jawaban tersimpan', (
+    tester,
+  ) async {
+    final spoken = captureSpokenSentences();
+    final guide = VoiceGuide(useWindowsWhisper: false);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AssessmentPage(
+          kind: AssessmentKind.pretest,
+          progress: LearningProgressController(),
+          voiceGuide: guide,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    spoken.clear();
+    speechCalls.clear();
+
+    final option = find.byKey(const ValueKey('assessment-option-0'));
+    await tester.ensureVisible(option);
+    await tester.pumpAndSettle();
+    await tester.tap(option);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+
+    expect(
+      spoken.where((sentence) => sentence.contains('sudah tersimpan')),
+      isNotEmpty,
+      reason: 'jawaban yang tersimpan harus dikonfirmasikan dengan suara',
+    );
+    expect(
+      spoken.where((sentence) => sentence.contains('Ucapkan lanjut')),
+      isNotEmpty,
+      reason: 'Nara harus menawarkan kata kunci lanjut setelah menjawab',
+    );
+    // Izin mikrofon belum diberikan, jadi penawaran tidak boleh diam-diam
+    // membuka sesi mendengaran baru.
+    expect(speechCalls, isNot(contains('initialize')));
+    await guide.disposeVoiceGuide();
+  });
+
+  testWidgets('kuis menawarkan perintah lanjut begitu jawaban tersimpan', (
+    tester,
+  ) async {
+    final spoken = captureSpokenSentences();
+    final guide = VoiceGuide(useWindowsWhisper: false);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: QuizPage(
+          module: learningModules.first,
+          progress: LearningProgressController(),
+          voiceGuide: guide,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    spoken.clear();
+
+    final answer = find.byKey(const ValueKey('quiz-answer-0'));
+    await tester.scrollUntilVisible(
+      answer,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(answer);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+
+    expect(
+      spoken.where((sentence) => sentence.contains('Ucapkan lanjut')),
+      isNotEmpty,
+      reason: 'Nara harus menawarkan kata kunci lanjut setelah menjawab',
+    );
+    await guide.disposeVoiceGuide();
+  });
+
+  testWidgets(
+    'katalog video membacakan daftar sekali lalu hanya prompt pendek',
+    (tester) async {
+      final spoken = captureSpokenSentences();
+      final guide = VoiceGuide(useWindowsWhisper: false);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: VideoCatalogPage(
+            progress: LearningProgressController(),
+            voiceGuide: guide,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+
+      expect(
+        spoken.where((sentence) => sentence.startsWith('Kita pilih video')),
+        hasLength(1),
+        reason: 'daftar video hanya boleh dibacakan sekali saat halaman buka',
+      );
+
+      // Ketukan pada area kosong tidak boleh memutar pengumuman penuh lagi:
+      // cukup prompt pendek, lalu mikrofon dibuka dari gestur itu.
+      await tester.tap(find.text('Pilih video belajar'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+
+      expect(
+        spoken.where((sentence) => sentence.startsWith('Kita pilih video')),
+        hasLength(1),
+        reason: 'pengumuman penuh tidak boleh terpicu ulang oleh ketukan',
+      );
+      expect(
+        spoken.where(
+          (sentence) => sentence.contains('Dengarkan pilihan video'),
+        ),
+        isNotEmpty,
+        reason: 'ketukan cukup mengulang prompt pendek',
+      );
+      await guide.disposeVoiceGuide();
+    },
+  );
+}
+
+/// Re-registers the TTS mock so a test can read the exact sentences Nara
+/// speaks instead of only the platform methods she used.
+List<String> captureSpokenSentences() {
+  const ttsChannel = MethodChannel('flutter_tts');
+  final spoken = <String>[];
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(ttsChannel, (call) async {
+        if (call.method == 'speak') {
+          spoken.add(call.arguments as String);
+        }
+        if (call.method == 'getVoices') return <Object>[];
+        return true;
+      });
+  return spoken;
 }
 
 /// Simulates an event the platform sends to the app over the flutter_tts

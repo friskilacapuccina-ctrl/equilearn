@@ -602,41 +602,8 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
             constraints: const BoxConstraints(maxWidth: 1040),
             child: ListView(
               controller: _contentScrollController,
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 30),
               children: [
-                Semantics(
-                  image: true,
-                  label:
-                      'Ikon untuk ${module.title}. Ilustrasi khusus belum tersedia. Deskripsi ilustrasi yang direncanakan: ${module.accessibleIllustrationDescription}',
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 118),
-                    padding: const EdgeInsets.all(18),
-                    decoration: BoxDecoration(
-                      color: module.color,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          module.icon,
-                          size: 52,
-                          color: const Color(0xFF145B50),
-                        ),
-                        const SizedBox(width: 16),
-                        const Expanded(
-                          child: Text(
-                            'Ilustrasi khusus belum tersedia. Ikon dan deskripsi teks membantu mengenali topik.',
-                            style: TextStyle(
-                              color: Color(0xFF173B38),
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 20),
                 Text(
                   module.title,
                   key: const ValueKey('module-detail-title'),
@@ -776,19 +743,11 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                       section: module.sections[index],
                     ),
                 if (!stepByStep || _showActivity) ...[
-                  if (stepByStep) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      'Aktivitas pilihan',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                  ] else ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      'Aktivitas pilihan',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                  ],
+                  const SizedBox(height: 12),
+                  Text(
+                    'Aktivitas pilihan',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
                   const SizedBox(height: 6),
                   Text(
                     activity.title,
@@ -814,12 +773,7 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                     ),
                   ],
                 ],
-                const SizedBox(height: 16),
-                _AvailabilityNote(
-                  icon: Icons.sign_language_outlined,
-                  message: 'Video bahasa isyarat khusus belum tersedia. Materi teks tetap dapat dibaca dan aktivitas dapat dijawab dengan sentuhan atau alat input yang kompatibel.',
-                ),
-                const SizedBox(height: 22),
+                const SizedBox(height: 24),
                 if (!requireLessonCompletion || _lessonReadComplete)
                   SizedBox(
                     height: 54,

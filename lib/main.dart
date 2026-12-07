@@ -474,6 +474,9 @@ class _DashboardPageState extends State<DashboardPage> {
       }
       // Haptic/click cue: Nara is ready, the microphone is open.
       await widget.voiceGuide.signalListeningReady();
+      // Jeda stabilisasi: biarkan kue mikrofon benar-benar selesai sebelum
+      // recognizer dibuka, agar kata pertama pengguna terekam penuh.
+      await settleBeforeListening();
       for (var attempt = 0; attempt < 2 && mounted; attempt++) {
         if (mounted) {
           setState(() => _voiceStatus = 'Nara sedang mendengarkan jawabanmu.');
@@ -1556,8 +1559,17 @@ class VoiceGuideRouteObserver extends NavigatorObserver {
     // cancelListening() aborts the session and clears the cached
     // initialization, so pushing a page or returning to the dashboard makes
     // the next press re-register the recognizer listeners from scratch.
-    unawaited(voiceGuide.cancelListening());
+    //
+    // Both calls run synchronously here, and NavigatorObserver.didPush fires
+    // during Navigator.push() — before the revealed route draws its first
+    // frame. The new page therefore always starts its postFrameCallback
+    // announcement after the stop has been issued (and after _speechGeneration
+    // was bumped), so this stop can never cut the first sentence or the first
+    // listening turn of the page it reveals. Nothing is awaited on purpose:
+    // awaiting the platform stop here would chain every later utterance
+    // behind a channel reply that may never arrive.
     unawaited(voiceGuide.stopSpeaking());
+    unawaited(voiceGuide.cancelListening());
   }
 
   @override

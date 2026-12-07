@@ -92,16 +92,23 @@ class _AssessmentPageState extends State<AssessmentPage> {
   }
 
   /// Tap on empty screen space: starts the microphone without hunting for a
-  /// small button. Answer options and navigation buttons win the gesture
-  /// arena first, so their taps never land here.
+  /// small button. Once the current question is answered the same tap waits
+  /// for the "lanjut" keyword instead of listening for an answer. Answer
+  /// options and navigation buttons win the gesture arena first, so their
+  /// taps never land here.
   Future<void> _handleScreenTap() async {
     if (_showReview || _submitted || _isListeningForVoice) return;
+    if (_answers[_questionIndex] != null) {
+      await _listenForNextCommand();
+      return;
+    }
     await _listenForAnswer();
   }
 
   Future<void> _listenForAnswer() async {
     if (_isListeningForVoice || !mounted) return;
     final listeningTurn = ++_voiceTurn;
+    int? acceptedIndex;
     setState(() {
       _isListeningForVoice = true;
       _voiceHint = 'Nara sedang menyiapkan mikrofon.';
@@ -125,6 +132,9 @@ class _AssessmentPageState extends State<AssessmentPage> {
       if (!mounted || listeningTurn != _voiceTurn) return;
       // Haptic/click cue: Nara has stopped talking, the microphone is open.
       await _voiceGuide.signalListeningReady();
+      // Jeda stabilisasi: kue mikrofon harus selesai lebih dulu supaya kata
+      // pertama pengguna terekam penuh dan tidak menjadi jawaban Nara.
+      await settleBeforeListening();
       final outcome = await _voiceGuide.listenOnce(
         timeout: const Duration(seconds: 15),
         preferServerTranscription: true,
@@ -157,14 +167,125 @@ class _AssessmentPageState extends State<AssessmentPage> {
         _voiceHint = 'Nara berhenti mendengarkan.';
         _answers[_questionIndex] = index;
       });
-      await _say(
-        'Pilihan ${index + 1} sudah tersimpan. Kamu hebat sudah menjawab! Pilih Berikutnya untuk lanjut.',
-      );
+      acceptedIndex = index;
     } finally {
       if (mounted && listeningTurn == _voiceTurn) {
         setState(() => _isListeningForVoice = false);
       }
     }
+    // Konfirmasi dan tawaran "lanjut" berjalan setelah giliran mendengarkan
+    // benar-benar selesai, agar penawaran berikutnya tidak dianggap bagian
+    // dari giliran yang sama.
+    await _confirmAnswer(acceptedIndex);
+  }
+
+  /// Confirms a stored answer, then offers the spoken keywords that move the
+  /// assessment forward and opens the microphone when that is allowed without
+  /// a permission prompt.
+  Future<void> _confirmAnswer(int index) async {
+    if (!mounted || _showReview || _submitted) return;
+    if (_answers[_questionIndex] != index) return;
+    await _say('${_answerStoredPrompt()} ${_nextCommandPrompt()}');
+    await _maybeListenForNextCommand();
+  }
+
+  String _answerStoredPrompt() =>
+      'Pilihan ${_answers[_questionIndex]! + 1} sudah tersimpan. Kamu hebat sudah menjawab!';
+
+  String _nextCommandPrompt() => _questionIndex == _questions.length - 1
+      ? 'Ucapkan selesai untuk memeriksa jawabannya.'
+      : 'Ucapkan lanjut untuk ke soal berikutnya.';
+
+  /// Opens the microphone for the continuation keyword only when that cannot
+  /// prompt for permission; otherwise the learner taps the screen, which asks
+  /// for the same keyword and may open the permission dialog.
+  Future<void> _maybeListenForNextCommand() async {
+    if (!mounted || !_isCurrentRoute || _showReview || _submitted) return;
+    if (_isListeningForVoice || _answers[_questionIndex] == null) return;
+    if (!await _voiceGuide.canStartListeningAutomatically()) return;
+    if (!mounted || !_isCurrentRoute || _showReview || _submitted) return;
+    await _listenForNextCommand();
+  }
+
+  /// Waits for "lanjut"/"berikutnya"/"soal selanjutnya", or "selesai" on the
+  /// last question, and runs the very same action as the Berikutnya button.
+  Future<void> _listenForNextCommand() async {
+    if (_isListeningForVoice || !mounted) return;
+    if (_answers[_questionIndex] == null) return;
+    final listeningTurn = ++_voiceTurn;
+    setState(() {
+      _isListeningForVoice = true;
+      _voiceHint = 'Nara menunggu perintah lanjut atau selesai.';
+    });
+    try {
+      final permission = await _voiceGuide.prepareListening(
+        preferServerTranscription: true,
+      );
+      if (!mounted || listeningTurn != _voiceTurn) return;
+      if (permission != VoiceStatus.idle) {
+        final message = _voiceGuide.messageFor(permission);
+        setState(() => _voiceHint = message);
+        await _say(message);
+        return;
+      }
+      await _say(_nextCommandPrompt());
+      if (!mounted || listeningTurn != _voiceTurn) return;
+      await _voiceGuide.signalListeningReady();
+      await settleBeforeListening();
+      final outcome = await _voiceGuide.listenOnce(
+        timeout: const Duration(seconds: 15),
+        preferServerTranscription: true,
+      );
+      if (!mounted || listeningTurn != _voiceTurn) return;
+      if (outcome.status == VoiceStatus.cancelled) {
+        setState(
+          () => _voiceHint = _voiceGuide.messageFor(VoiceStatus.cancelled),
+        );
+        return;
+      }
+      if (outcome.status != VoiceStatus.recognized) {
+        final message = _voiceGuide.messageFor(outcome.status);
+        setState(() => _voiceHint = message);
+        await _say(message);
+        return;
+      }
+      final words = outcome.transcript ?? '';
+      final isLast = _questionIndex == _questions.length - 1;
+      if (wantsNextQuestion(words) || (isLast && wantsToFinish(words))) {
+        setState(() => _voiceHint = 'Nara berhenti mendengarkan.');
+        _goToNextQuestion();
+        return;
+      }
+      setState(() => _voiceHint = 'Nara belum mengenali perintah itu.');
+      await _say('Nara belum mengenali perintah itu. ${_nextCommandPrompt()}');
+    } finally {
+      if (mounted && listeningTurn == _voiceTurn) {
+        setState(() => _isListeningForVoice = false);
+      }
+    }
+  }
+
+  /// Satu-satunya jalur pindah soal: tombol Berikutnya dan perintah suara
+  /// "lanjut" memakai fungsi ini, sehingga keduanya selalu berperilaku sama.
+  void _goToNextQuestion() {
+    // Meninggalkan soal mengakhiri giliran mendengarkan yang sedang terbuka,
+    // agar hasil telat tidak pernah memajukan soal yang salah.
+    _voiceTurn++;
+    unawaited(_voiceGuide.cancelListening());
+    if (_questionIndex == _questions.length - 1) {
+      setState(() {
+        _showReview = true;
+        _isListeningForVoice = false;
+      });
+      _say('Baik, kita periksa jawabannya.');
+      return;
+    }
+    setState(() {
+      _questionIndex++;
+      _isListeningForVoice = false;
+      _voiceHint = null;
+    });
+    _readCurrentQuestion();
   }
 
   Future<void> _cancelVoiceAnswer() async {
@@ -335,9 +456,7 @@ class _AssessmentPageState extends State<AssessmentPage> {
             selected: _answers[_questionIndex] == optionIndex,
             onPressed: () {
               setState(() => _answers[_questionIndex] = optionIndex);
-              _say(
-                'Pilihan ${optionIndex + 1} sudah tersimpan. Kamu hebat sudah menjawab! Pilih Berikutnya untuk lanjut.',
-              );
+              _confirmAnswer(optionIndex);
             },
           ),
         ),
@@ -357,14 +476,7 @@ class _AssessmentPageState extends State<AssessmentPage> {
           );
           final next = FilledButton.icon(
             key: const ValueKey('assessment-next'),
-            onPressed: () {
-              if (_questionIndex == _questions.length - 1) {
-                setState(() => _showReview = true);
-              } else {
-                setState(() => _questionIndex++);
-                _readCurrentQuestion();
-              }
-            },
+            onPressed: _goToNextQuestion,
             icon: Icon(
               _questionIndex == _questions.length - 1
                   ? Icons.fact_check_outlined
@@ -405,12 +517,20 @@ class _AssessmentPageState extends State<AssessmentPage> {
       const SizedBox(height: 8),
       OutlinedButton.icon(
         key: const ValueKey('assessment-voice-answer'),
-        onPressed: _isListeningForVoice ? _cancelVoiceAnswer : _listenForAnswer,
+        onPressed: _isListeningForVoice
+            ? _cancelVoiceAnswer
+            : _answers[_questionIndex] != null
+            ? _listenForNextCommand
+            : _listenForAnswer,
         icon: Icon(
           _isListeningForVoice ? Icons.stop_circle_outlined : Icons.mic_rounded,
         ),
         label: Text(
-          _isListeningForVoice ? 'Berhenti mendengarkan' : 'Jawab dengan suara',
+          _isListeningForVoice
+              ? 'Berhenti mendengarkan'
+              : _answers[_questionIndex] != null
+              ? 'Ucapkan lanjut'
+              : 'Jawab dengan suara',
         ),
       ),
     ],

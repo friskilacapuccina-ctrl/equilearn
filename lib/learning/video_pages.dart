@@ -21,7 +21,11 @@ class VideoCatalogPage extends StatefulWidget {
 class _VideoCatalogPageState extends State<VideoCatalogPage> {
   String _query = '';
   String? _moduleFilter;
-  bool _announcedChoices = false;
+  // Daftar video dibacakan hanya sekali per kunjungan halaman. Setiap
+  // ketukan berikutnya hanya mengulang prompt pendek, sehingga pengumuman
+  // tidak pernah berputar lagi saat widget di-build ulang.
+  bool _hasAnnounced = false;
+  bool _isAnnouncing = false;
   bool _listeningForChoice = false;
   final FocusNode _searchFocus = FocusNode();
 
@@ -41,46 +45,58 @@ class _VideoCatalogPageState extends State<VideoCatalogPage> {
 
   bool get _isCurrentRoute => ModalRoute.of(context)?.isCurrent ?? true;
 
-  /// Reads the catalogue aloud and, when the microphone can open without a
-  /// permission prompt, listens for the video the learner wants (same flow
-  /// as the materials page).
+  /// Reads the catalogue aloud exactly once when the page opens and, when the
+  /// microphone can open without a permission prompt, listens for the video
+  /// the learner wants (same flow as the materials page). The flag plus the
+  /// re-entry guard make an announcement impossible to trigger twice: a
+  /// rebuild, a tap, or a listening turn that ends without an answer all fall
+  /// back to the short prompt instead of reading the whole list again.
   Future<void> _announceChoices() async {
     final guide = widget.voiceGuide;
-    if (guide == null || _listeningForChoice || !mounted || !_isCurrentRoute) {
+    if (guide == null ||
+        _isAnnouncing ||
+        _listeningForChoice ||
+        !mounted ||
+        !_isCurrentRoute) {
       return;
     }
-    if (!_announcedChoices) {
-      _announcedChoices = true;
-      await guide.speak(
-        'Kita pilih video. Ada ${learningVideos.length} video. Dengarkan pilihannya.',
-      );
-      for (var start = 0; start < learningVideos.length; start += 2) {
-        final end = start + 2 < learningVideos.length
-            ? start + 2
-            : learningVideos.length;
-        final choices = [
-          for (var index = start; index < end; index++)
-            'Pilihan ${index + 1}, ${learningVideos[index].title}',
-        ].join('. ');
-        final isLast = end == learningVideos.length;
+    _isAnnouncing = true;
+    try {
+      if (!_hasAnnounced) {
+        _hasAnnounced = true;
         await guide.speak(
-          '$choices.${isLast ? ' Jawab dengan nomor atau judul video.' : ''}',
+          'Kita pilih video. Ada ${learningVideos.length} video. Dengarkan pilihannya.',
         );
-        if (!mounted || !_isCurrentRoute) return;
+        for (var start = 0; start < learningVideos.length; start += 2) {
+          final end = start + 2 < learningVideos.length
+              ? start + 2
+              : learningVideos.length;
+          final choices = [
+            for (var index = start; index < end; index++)
+              'Pilihan ${index + 1}, ${learningVideos[index].title}',
+          ].join('. ');
+          final isLast = end == learningVideos.length;
+          await guide.speak(
+            '$choices.${isLast ? ' Jawab dengan nomor atau judul video.' : ''}',
+          );
+          if (!mounted || !_isCurrentRoute) return;
+        }
+      } else {
+        await guide.speak(
+          'Dengarkan pilihan video. Jawab dengan nomor atau judul video.',
+        );
       }
-    } else {
-      await guide.speak(
-        'Dengarkan pilihan video. Jawab dengan nomor atau judul video.',
-      );
-    }
-    if (!mounted || !_isCurrentRoute) return;
-    if (!await guide.canStartListeningAutomatically()) {
       if (!mounted || !_isCurrentRoute) return;
-      await guide.speak('Ketuk area layar untuk memilih video dengan suara.');
-      return;
+      if (!await guide.canStartListeningAutomatically()) {
+        if (!mounted || !_isCurrentRoute) return;
+        await guide.speak('Ketuk area layar untuk memilih video dengan suara.');
+        return;
+      }
+      if (!mounted || !_isCurrentRoute) return;
+      await _listenForChoice();
+    } finally {
+      _isAnnouncing = false;
     }
-    if (!mounted || !_isCurrentRoute) return;
-    await _listenForChoice();
   }
 
   Future<void> _listenForChoice() async {
@@ -98,12 +114,17 @@ class _VideoCatalogPageState extends State<VideoCatalogPage> {
       }
       // Haptic/click cue: Nara has stopped talking, the microphone is open.
       await guide.signalListeningReady();
+      // Jeda stabilisasi: beri waktu kue mikrofon benar-benar selesai sebelum
+      // recognizer menyala agar kata pertama tidak terpotong.
+      await settleBeforeListening();
       final result = await guide.listenOnce(
         timeout: const Duration(seconds: 30),
         preferServerTranscription: true,
       );
       if (!mounted || !_isCurrentRoute) return;
       if (result.status != VoiceStatus.recognized) {
+        // Mikrofon selesai tanpa jawaban: cukup umpan balik singkat. Tidak ada
+        // pengumuman ulang, tidak ada listen otomatis kedua.
         await guide.speak(
           result.status == VoiceStatus.noSpeech
               ? 'Nara belum mendengar pilihanmu. Kamu masih bisa memilih video dari daftar, atau ketuk area layar untuk mencoba lagi.'
@@ -171,14 +192,26 @@ class _VideoCatalogPageState extends State<VideoCatalogPage> {
     return null;
   }
 
-  /// Tap on empty screen space: repeats the spoken choice prompt and opens
-  /// the microphone. The search field and video cards win the gesture arena
-  /// first, so their taps never land here.
+  /// Tap on empty screen space: opens the microphone from inside this gesture,
+  /// so a browser may ask for microphone permission right here instead of the
+  /// page repeating its announcement forever without ever listening. Only the
+  /// short prompt is repeated — the full list is read once per visit. The
+  /// search field and video cards win the gesture arena first, so their taps
+  /// never land here.
   Future<void> _handleScreenTap() async {
-    if (widget.voiceGuide == null || _listeningForChoice) return;
+    final guide = widget.voiceGuide;
+    if (guide == null || _listeningForChoice || _isAnnouncing) return;
     // Typing in the search box must never be hijacked by the microphone.
     if (_searchFocus.hasFocus) return;
-    await _announceChoices();
+    if (!_hasAnnounced) {
+      await _announceChoices();
+      return;
+    }
+    await guide.speak(
+      'Dengarkan pilihan video. Jawab dengan nomor atau judul video.',
+    );
+    if (!mounted || !_isCurrentRoute) return;
+    await _listenForChoice();
   }
 
   @override
@@ -478,6 +511,9 @@ class _VideoDemoPageState extends State<VideoDemoPage> {
       if (!mounted || listeningTurn != _voiceTurn) return;
       // Haptic/click cue: Nara has stopped talking, the microphone is open.
       await _voiceGuide.signalListeningReady();
+      // Jeda stabilisasi agar kata pertama perintah tidak tertelan sisa
+      // ucapan atau bunyi kue mikrofon.
+      await settleBeforeListening();
       final result = await _voiceGuide.listenOnce(
         timeout: const Duration(seconds: 15),
         preferServerTranscription: true,
