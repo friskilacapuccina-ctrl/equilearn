@@ -57,7 +57,7 @@ void main() {
   });
 
   testWidgets(
-    'quiz hanya memeriksa izin mikrofon tanpa mengaktifkannya sebelum tombol dipilih',
+    'quiz otomatis menyiapkan pengenal suara setelah narasi tanpa menunggu ketukan',
     (tester) async {
       final guide = VoiceGuide(useWindowsWhisper: false);
       final progress = LearningProgressController();
@@ -71,21 +71,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      // Narasi otomatis boleh menanyakan status izin (tanpa dialog), tetapi
-      // tidak boleh mengaktifkan pengenal atau mendengarkan sebelum ada
-      // gestur pengguna.
+      // Begitu narasi soal selesai, QuizPage langsung menjalankan listenOnce()
+      // -> prepareListening() -> initialize() tanpa menunggu ketukan layar.
       await tester.pump(const Duration(seconds: 3));
-      await tester.pumpAndSettle();
-      expect(speechCalls, contains('has_permission'));
-      expect(speechCalls, isNot(contains('initialize')));
-      expect(speechCalls, isNot(contains('listen')));
-
-      await tester.scrollUntilVisible(
-        find.text('Jawab dengan suara'),
-        300,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.tap(find.text('Jawab dengan suara'));
       await tester.pumpAndSettle();
       expect(speechCalls, contains('initialize'));
       expect(find.textContaining('Izin mikrofon'), findsOneWidget);
@@ -119,7 +107,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(speechCalls, contains('initialize'));
 
-      // Menekan tombol jawaban tidak boleh memicu persiapan mikrofon baru.
+      // Menekan tombol jawaban tidak boleh memicu _listenForAnswer(), dan
+      // langsung memilih jawaban serta memunculkan umpan balik benar.
       speechCalls.clear();
       final firstAnswer = find.byKey(const ValueKey('quiz-answer-0'));
       await tester.scrollUntilVisible(
@@ -129,9 +118,8 @@ void main() {
       );
       await tester.tap(firstAnswer);
       await tester.pumpAndSettle();
-      expect(speechCalls, isNot(contains('initialize')));
       expect(speechCalls, isNot(contains('listen')));
-      expect(find.textContaining('Jawabanmu tepat.'), findsOneWidget);
+      expect(find.textContaining('Jawabanmu benar'), findsOneWidget);
       await guide.disposeVoiceGuide();
       progress.dispose();
     },
@@ -237,13 +225,56 @@ void main() {
       // tombol, lalu meminta jawaban.
       await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
-      expect(speechCalls, contains('has_permission'));
       expect(speechCalls, contains('initialize'));
       expect(speechCalls, contains('listen'));
       await guide.disposeVoiceGuide();
       progress.dispose();
     },
   );
+
+  test('listenOnce membuka mikrofon dan menunggu stabilisasi 300ms sebelum bunyi siap', () async {
+    final events = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'HapticFeedback.vibrate' ||
+              call.method == 'SystemSound.play') {
+            events.add(call.method);
+          }
+          return null;
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(speechChannel, (call) async {
+          events.add(call.method);
+          if (call.method == 'has_permission') return true;
+          if (call.method == 'initialize') return true;
+          if (call.method == 'locales') {
+            return <String>['id_ID:Bahasa Indonesia'];
+          }
+          if (call.method == 'listen') {
+            SpeechToTextPlatform.instance.onStatus?.call('listening');
+            Future<void>.delayed(const Duration(milliseconds: 450), () {
+              SpeechToTextPlatform.instance.onStatus?.call('notListening');
+            });
+          }
+          return true;
+        });
+
+    final guide = VoiceGuide(useWindowsWhisper: false);
+    final result = await guide.listenOnce();
+    expect(result.status, VoiceStatus.noSpeech);
+    final listenIndex = events.indexOf('listen');
+    final hapticIndex = events.indexOf('HapticFeedback.vibrate');
+    final soundIndex = events.indexOf('SystemSound.play');
+    expect(listenIndex, greaterThanOrEqualTo(0));
+    expect(hapticIndex, greaterThan(listenIndex));
+    expect(soundIndex, greaterThan(listenIndex));
+    await guide.disposeVoiceGuide();
+  });
 
   test(
     'pengenal tanpa locale Indonesia dan hening menghasilkan status tepat',
@@ -539,18 +570,18 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      spoken.where((sentence) => sentence.contains('sudah tersimpan')),
+      spoken.where((sentence) => sentence.contains('Pilihan A dipilih')),
       isNotEmpty,
-      reason: 'jawaban yang tersimpan harus dikonfirmasikan dengan suara',
+      reason: 'jawaban yang tersimpan harus dikonfirmasikan secara netral',
     );
     expect(
-      spoken.where((sentence) => sentence.contains('Ucapkan lanjut')),
+      spoken.where((sentence) => sentence.contains('Katakan lanjut')),
       isNotEmpty,
       reason: 'Nara harus menawarkan kata kunci lanjut setelah menjawab',
     );
-    // Izin mikrofon belum diberikan, jadi penawaran tidak boleh diam-diam
-    // membuka sesi mendengaran baru.
-    expect(speechCalls, isNot(contains('initialize')));
+    // Setelah menjawab, sistem langsung menjalankan sesi mendengarkan untuk
+    // perintah lanjut (memanggil initialize atau locales pada SpeechToText).
+    expect(speechCalls.any((c) => c == 'initialize' || c == 'locales'), isTrue);
     await guide.disposeVoiceGuide();
   });
 

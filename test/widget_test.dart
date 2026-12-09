@@ -86,20 +86,29 @@ void main() {
         'Materi Pembelajaran',
         'Video Pembelajaran',
         'Kuis',
-        'AI Tutor',
       ]) {
         expect(find.text(title), findsOneWidget);
       }
+      expect(find.text('AI Tutor'), findsNothing);
+      expect(find.text('Buka AI Tutor'), findsNothing);
+      expect(find.text('Nara'), findsNothing);
       expect(find.text('Baca modul dan materi belajar.'), findsOneWidget);
       expect(find.text('7 modul tersedia'), findsOneWidget);
       expect(find.text('Video dan ringkasan tersedia'), findsOneWidget);
       expect(find.text('Lihat Materi'), findsOneWidget);
       expect(find.text('Lihat Video'), findsOneWidget);
       expect(find.text('Mulai Kuis'), findsOneWidget);
-      expect(find.text('Buka AI Tutor'), findsOneWidget);
       final layoutError = tester.takeException();
       expect(layoutError, isNull, reason: 'Ukuran layar: $size');
     }
+  });
+
+  testWidgets('skala teks default tidak diperbesar berlebihan di ponsel', (
+    WidgetTester tester,
+  ) async {
+    await _signInForDashboard(tester);
+    final textContext = tester.element(find.text('EquiLearn'));
+    expect(MediaQuery.textScalerOf(textContext).scale(1), 1.0);
   });
 
   testWidgets('dashboard aman di layar sangat pendek tanpa overflow', (

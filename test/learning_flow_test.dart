@@ -110,7 +110,7 @@ void main() {
         find.byKey(ValueKey('quiz-answer-${question.correctIndex}')),
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('Jawabanmu tepat.'), findsOneWidget);
+      expect(find.textContaining('Jawabanmu benar'), findsOneWidget);
 
       final next = find.text(
         questionIndex == module.questions.length - 1
@@ -131,7 +131,7 @@ void main() {
     expect(find.text('Soal 1 dari 5'), findsOneWidget);
   });
 
-  testWidgets('jawaban salah mendapat umpan balik yang ramah dan alasan', (
+  testWidgets('jawaban salah mendapat umpan balik merah dan alasan', (
     WidgetTester tester,
   ) async {
     await _openModules(tester);
@@ -146,12 +146,25 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('quiz-answer-1')));
     await tester.pumpAndSettle();
 
+    expect(find.textContaining('Jawabanmu salah.'), findsOneWidget);
     expect(
-      find.textContaining('Tidak apa-apa, kita belajar lagi.'),
+      find.textContaining(module.questions.first.explanation),
       findsOneWidget,
     );
     expect(
-      find.textContaining(module.questions.first.explanation),
+      find.descendant(
+        of: find.byKey(const ValueKey('quiz-answer-1')),
+        matching: find.byIcon(Icons.cancel_rounded),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(
+          ValueKey('quiz-answer-${module.questions.first.correctIndex}'),
+        ),
+        matching: find.byIcon(Icons.check_circle_rounded),
+      ),
       findsOneWidget,
     );
   });

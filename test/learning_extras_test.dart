@@ -111,15 +111,15 @@ void main() {
     }
   });
 
-  testWidgets('tab Belajar membuka hub materi, video, pretest, dan posttest', (
+  testWidgets('tab Belajar hanya menampilkan pilihan pretest dan posttest', (
     WidgetTester tester,
   ) async {
     await _signIn(tester);
     await tester.tap(find.text('Belajar'));
     await tester.pumpAndSettle();
     expect(find.text('Pilih kegiatan belajar'), findsOneWidget);
-    expect(find.text('Materi Pembelajaran'), findsOneWidget);
-    expect(find.text('Video Pembelajaran'), findsOneWidget);
+    expect(find.text('Materi Pembelajaran'), findsNothing);
+    expect(find.text('Video Pembelajaran'), findsNothing);
     await _scrollTo(tester, find.text('Pretest'));
     expect(find.text('Pretest'), findsOneWidget);
     await _scrollTo(tester, find.text('Posttest'));
@@ -206,9 +206,16 @@ void main() {
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('assessment-option-0')),
-          matching: find.byIcon(Icons.check_circle),
+          matching: find.byIcon(Icons.radio_button_checked_rounded),
         ),
         findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('assessment-option-0')),
+          matching: find.byIcon(Icons.check_circle),
+        ),
+        findsNothing,
       );
       await _scrollTo(tester, nextButton);
       await tester.tap(nextButton);

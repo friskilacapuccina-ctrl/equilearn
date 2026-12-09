@@ -111,8 +111,8 @@ class _WelcomePageState extends State<WelcomePage> {
                       label: 'Materi seru',
                     ),
                     _WelcomeBadge(
-                      icon: Icons.chat_bubble_rounded,
-                      label: 'Teman AI',
+                      icon: Icons.record_voice_over_rounded,
+                      label: 'Panduan suara',
                     ),
                     _WelcomeBadge(
                       icon: Icons.accessibility_new_rounded,
