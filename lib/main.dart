@@ -6,8 +6,6 @@ import 'auth_flow.dart';
 import 'auth_service.dart';
 import 'learning/learning_progress.dart';
 import 'learning/learning_hub_page.dart';
-import 'learning/ai_tutor_page.dart';
-import 'learning/ai_tutor_service.dart';
 import 'learning/modules_page.dart';
 import 'learning/video_pages.dart';
 import 'learning/learning_preferences_page.dart';
@@ -40,14 +38,9 @@ void main() {
 }
 
 class EquiLearnApp extends StatefulWidget {
-  const EquiLearnApp({
-    super.key,
-    this.authService = const MockAuthService(),
-    this.aiTutorService,
-  });
+  const EquiLearnApp({super.key, this.authService = const MockAuthService()});
 
   final AuthService authService;
-  final AiTutorService? aiTutorService;
 
   @override
   State<EquiLearnApp> createState() => _EquiLearnAppState();
@@ -60,14 +53,12 @@ class _EquiLearnAppState extends State<EquiLearnApp> {
   final _learningPreferences = LearningPreferencesController();
   final _voiceGuide = VoiceGuide();
   late final AuthController _authController;
-  late final AiTutorService _aiTutorService;
   bool _showAuthentication = false;
 
   @override
   void initState() {
     super.initState();
     _authController = AuthController(service: widget.authService);
-    _aiTutorService = widget.aiTutorService ?? createConfiguredAiTutorService();
     unawaited(_voiceGuide.prepareVoice());
   }
 
@@ -120,6 +111,12 @@ class _EquiLearnAppState extends State<EquiLearnApp> {
             surfaceTintColor: Colors.transparent,
             foregroundColor: _ink,
             elevation: 0,
+            titleSpacing: 4,
+            titleTextStyle: TextStyle(
+              color: _ink,
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
+            ),
           ),
           cardTheme: const CardThemeData(
             color: _cardSurface,
@@ -233,12 +230,12 @@ class _EquiLearnAppState extends State<EquiLearnApp> {
           textTheme: const TextTheme(
             headlineSmall: TextStyle(
               color: _ink,
-              fontSize: 28,
+              fontSize: 24,
               fontWeight: FontWeight.w800,
             ),
             titleLarge: TextStyle(
               color: _ink,
-              fontSize: 20,
+              fontSize: 19,
               fontWeight: FontWeight.w800,
             ),
             titleMedium: TextStyle(
@@ -246,7 +243,7 @@ class _EquiLearnAppState extends State<EquiLearnApp> {
               fontSize: 16,
               fontWeight: FontWeight.w700,
             ),
-            bodyLarge: TextStyle(color: Color(0xFF344D45), fontSize: 16),
+            bodyLarge: TextStyle(color: Color(0xFF344D45), fontSize: 15),
             bodyMedium: TextStyle(color: Color(0xFF536460), fontSize: 14),
           ),
         ),
@@ -335,25 +332,6 @@ class _EquiLearnAppState extends State<EquiLearnApp> {
                   ),
                 ),
               ),
-              onAiTutorTap: () => _navigatorKey.currentState?.push<void>(
-                MaterialPageRoute<void>(
-                  builder: (_) => AiTutorPage(
-                    service: _aiTutorService,
-                    voiceGuide: _voiceGuide,
-                    preferences: _learningPreferences,
-                  ),
-                ),
-              ),
-              onVoiceTutorTap: () => _navigatorKey.currentState?.push<void>(
-                MaterialPageRoute<void>(
-                  builder: (_) => AiTutorPage(
-                    service: _aiTutorService,
-                    voiceGuide: _voiceGuide,
-                    preferences: _learningPreferences,
-                    startVoiceConversation: true,
-                  ),
-                ),
-              ),
               onPreferencesTap: () => _navigatorKey.currentState?.push<void>(
                 MaterialPageRoute<void>(
                   builder: (_) => LearningPreferencesPage(
@@ -380,8 +358,6 @@ class DashboardPage extends StatefulWidget {
     required this.onMaterialsTap,
     required this.onVideosTap,
     required this.onLearningTap,
-    required this.onAiTutorTap,
-    required this.onVoiceTutorTap,
     required this.onPreferencesTap,
     required this.preferences,
     super.key,
@@ -394,8 +370,6 @@ class DashboardPage extends StatefulWidget {
   final VoidCallback onMaterialsTap;
   final VoidCallback onVideosTap;
   final VoidCallback onLearningTap;
-  final VoidCallback onAiTutorTap;
-  final VoidCallback onVoiceTutorTap;
   final VoidCallback onPreferencesTap;
   final LearningPreferencesController preferences;
 
@@ -431,23 +405,24 @@ class _DashboardPageState extends State<DashboardPage> {
     }
     try {
       if (!mounted || !_isCurrentRoute) return;
-      // Sapaan TTS tetap otomatis. Mikrofon TIDAK dibuka di sini — hanya
-      // ketukan pengguna pada area status suara yang memulai mendengarkan.
       await widget.voiceGuide.speak(
-        'Halo, ${widget.user.fullName}! Nara siap menemanimu. Mau belajar materi, menonton video, atau mencoba kuis? Ketuk area suara di bawah bila ingin Nara mendengarkan jawabanmu.',
+        'Halo, ${widget.user.fullName}! Nara siap menemanimu. Mau belajar materi, menonton video, atau mencoba kuis?',
       );
+      if (!mounted || !_isCurrentRoute) return;
+      await _startVoiceNavigation();
     } finally {
       if (mounted) {
         setState(() {
           _voiceNavigationBusy = false;
-          _voiceStatus = 'Nara siap. Ketuk untuk mendengarkan perintah: materi, video, kuis, atau tanya Nara.';
+          _voiceStatus =
+              'Nara siap mendengarkan perintah: materi, video, atau kuis.';
         });
       }
     }
   }
 
   /// Dipanggil saat pengguna menekan area status suara: memulai atau
-  /// menghentikan sesi mendengarkan sesuai tombol, bukan otomatis.
+  /// menghentikan sesi mendengarkan sesuai tombol.
   Future<void> _handleVoiceStatusTap() async {
     if (_voiceNavigationBusy) {
       await widget.voiceGuide.cancelListening();
@@ -463,26 +438,12 @@ class _DashboardPageState extends State<DashboardPage> {
       _voiceStatus = 'Nara sedang menyiapkan mikrofon.';
     });
     try {
-      final ready = await widget.voiceGuide.prepareListening(
-        preferServerTranscription: true,
-      );
-      if (!mounted || !_isCurrentRoute) return;
-      if (ready != VoiceStatus.idle) {
-        if (mounted) setState(() => _voiceStatus = 'Mikrofon belum siap.');
-        await widget.voiceGuide.speak(widget.voiceGuide.messageFor(ready));
-        return;
-      }
-      // Haptic/click cue: Nara is ready, the microphone is open.
-      await widget.voiceGuide.signalListeningReady();
-      // Jeda stabilisasi: biarkan kue mikrofon benar-benar selesai sebelum
-      // recognizer dibuka, agar kata pertama pengguna terekam penuh.
-      await settleBeforeListening();
       for (var attempt = 0; attempt < 2 && mounted; attempt++) {
         if (mounted) {
           setState(() => _voiceStatus = 'Nara sedang mendengarkan jawabanmu.');
         }
         final answer = await widget.voiceGuide.listenOnce(
-          timeout: const Duration(seconds: 8),
+          timeout: const Duration(seconds: 15),
           preferServerTranscription: true,
         );
         if (!mounted || !_isCurrentRoute) return;
@@ -505,11 +466,12 @@ class _DashboardPageState extends State<DashboardPage> {
           }
           if (_openFeatureForVoice(words)) return;
           await widget.voiceGuide.speak(
-            'Nara mendengar jawabanmu. Kamu bisa bilang materi, belajar, video, nonton, kuis, latihan, atau tanya Nara.',
+            'Nara mendengar jawabanmu. Kamu bisa bilang materi, belajar, video, nonton, kuis, atau latihan.',
           );
           continue;
         }
         if (answer.status != VoiceStatus.noSpeech) {
+          if (mounted) setState(() => _voiceStatus = 'Mikrofon belum siap.');
           await widget.voiceGuide.speak(
             widget.voiceGuide.messageFor(answer.status),
           );
@@ -517,7 +479,7 @@ class _DashboardPageState extends State<DashboardPage> {
         }
         if (attempt == 0) {
           await widget.voiceGuide.speak(
-            'Nara belum mendengar jawabanmu. Nara akan mendengarkan sekali lagi. Katakan materi, video, kuis, atau tanya Nara.',
+            'Nara belum mendengar jawabanmu. Nara akan mendengarkan sekali lagi. Katakan materi, video, atau kuis.',
           );
         }
       }
@@ -525,7 +487,8 @@ class _DashboardPageState extends State<DashboardPage> {
       if (mounted) {
         setState(() {
           _voiceNavigationBusy = false;
-          _voiceStatus = 'Nara siap. Ketuk untuk mendengarkan perintah: materi, video, kuis, atau tanya Nara.';
+          _voiceStatus =
+              'Nara siap mendengarkan perintah: materi, video, atau kuis.';
         });
       }
     }
@@ -633,19 +596,6 @@ class _DashboardPageState extends State<DashboardPage> {
       'pilih suara',
     ])) {
       widget.onPreferencesTap();
-      return true;
-    }
-    if (_containsAny(words, const [
-      'tanya',
-      'nanya',
-      'bertanya',
-      'ngobrol',
-      'bicara dengan nara',
-      'ai tutor',
-      'asisten',
-      'nara',
-    ])) {
-      widget.onVoiceTutorTap();
       return true;
     }
     if (_containsAny(words, const ['profil', 'akun', 'account'])) {
@@ -795,10 +745,13 @@ class _DashboardPageState extends State<DashboardPage> {
               LayoutBuilder(
                 builder: (context, constraints) {
                   final isNarrow = constraints.maxWidth < 560;
+                  final isWide = constraints.maxWidth >= 820;
                   final textScale = MediaQuery.textScalerOf(context).scale(1);
-                  final featureCardHeight = 194 + (textScale - 1) * 110;
+                  final featureCardHeight = 198 + (textScale - 1) * 110;
                   final cardWidth = isNarrow
                       ? constraints.maxWidth
+                      : isWide
+                      ? (constraints.maxWidth - 24) / 3
                       : (constraints.maxWidth - 12) / 2;
                   return Wrap(
                     spacing: 12,
@@ -838,26 +791,12 @@ class _DashboardPageState extends State<DashboardPage> {
                         child: _FeatureTile(
                           key: const ValueKey('feature-quiz'),
                           title: 'Kuis',
-                          description: 'Latihan untuk cek pemahaman.',
-                          detail: 'Contoh: 5 soal',
+                          description: 'Pretest dan posttest belajar.',
+                          detail: 'Cek pemahamanmu',
                           actionLabel: 'Mulai Kuis',
                           icon: Icons.quiz_rounded,
                           iconColor: _forest,
                           onTap: widget.onLearningTap,
-                        ),
-                      ),
-                      SizedBox(
-                        width: cardWidth,
-                        height: featureCardHeight,
-                        child: _FeatureTile(
-                          key: const ValueKey('feature-ai-tutor'),
-                          title: 'AI Tutor',
-                          description: 'Teman bertanya saat belajar.',
-                          detail: 'Tanya Nara dengan suara atau teks',
-                          actionLabel: 'Buka AI Tutor',
-                          icon: Icons.auto_awesome_rounded,
-                          iconColor: _forest,
-                          onTap: widget.onAiTutorTap,
                         ),
                       ),
                     ],
@@ -880,8 +819,6 @@ class _DashboardPageState extends State<DashboardPage> {
           case 2:
             widget.onLearningTap();
           case 3:
-            widget.onAiTutorTap();
-          case 4:
             widget.onProfileTap();
         }
       },
@@ -900,11 +837,6 @@ class _DashboardPageState extends State<DashboardPage> {
           icon: Icon(Icons.school_outlined),
           selectedIcon: Icon(Icons.school_rounded),
           label: 'Belajar',
-        ),
-        NavigationDestination(
-          icon: Icon(Icons.auto_awesome_outlined),
-          selectedIcon: Icon(Icons.auto_awesome_rounded),
-          label: 'Nara',
         ),
         NavigationDestination(
           icon: Icon(Icons.person_outline_rounded),
@@ -1578,5 +1510,9 @@ class VoiceGuideRouteObserver extends NavigatorObserver {
 
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      _stopVoice();
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) =>
       _stopVoice();
 }

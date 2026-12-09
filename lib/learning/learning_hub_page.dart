@@ -1,15 +1,9 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import 'assessment_page.dart';
 import 'learning_progress.dart';
-import 'modules_page.dart';
-import 'video_content.dart';
-import 'video_pages.dart';
 import 'learning_preferences.dart';
 import 'voice_guide.dart';
-import 'learning_content.dart';
 
 class LearningHubPage extends StatefulWidget {
   const LearningHubPage({
@@ -39,35 +33,10 @@ class _LearningHubPageState extends State<LearningHubPage> {
 
   @override
   void dispose() {
-    unawaited(widget.voiceGuide?.cancelListening());
-    unawaited(widget.voiceGuide?.stopSpeaking());
     super.dispose();
   }
 
   bool get _isCurrentRoute => ModalRoute.of(context)?.isCurrent ?? true;
-
-  void _openModules() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ModulesPage(
-          progress: widget.progress,
-          preferences: widget.preferences,
-          voiceGuide: widget.voiceGuide,
-        ),
-      ),
-    );
-  }
-
-  void _openVideos() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => VideoCatalogPage(
-          progress: widget.progress,
-          voiceGuide: widget.voiceGuide,
-        ),
-      ),
-    );
-  }
 
   void _openAssessment(AssessmentKind kind) {
     Navigator.of(context).push(
@@ -82,9 +51,8 @@ class _LearningHubPageState extends State<LearningHubPage> {
     );
   }
 
-  /// Reads the activity menu aloud and, when the microphone can open without
-  /// a permission prompt, listens for the activity the learner wants (same
-  /// flow as the materials page).
+  /// Reads the quiz options aloud (Pretest and Posttest) and immediately
+  /// starts listening for the learner's choice without requiring a tap.
   Future<void> _announceChoices() async {
     final guide = widget.voiceGuide;
     if (guide == null || _listeningForChoice || !mounted || !_isCurrentRoute) {
@@ -93,26 +61,12 @@ class _LearningHubPageState extends State<LearningHubPage> {
     if (!_announcedChoices) {
       _announcedChoices = true;
       await guide.speak(
-        'Kita pilih kegiatan belajar. Ada 4 kegiatan. Dengarkan pilihannya.',
-      );
-      if (!mounted || !_isCurrentRoute) return;
-      await guide.speak(
-        'Pilihan 1, Materi Pembelajaran. Pilihan 2, Video Pembelajaran.',
-      );
-      if (!mounted || !_isCurrentRoute) return;
-      await guide.speak(
-        'Pilihan 3, Pretest. Pilihan 4, Posttest. Jawab dengan nomor atau judul kegiatan.',
+        'Kita pilih kuis. Ada 2 pilihan. Pilihan 1, Pretest. Pilihan 2, Posttest. Jawab dengan nomor atau sebut Pretest atau Posttest.',
       );
     } else {
       await guide.speak(
-        'Dengarkan pilihan kegiatan. Jawab dengan nomor atau judul kegiatan.',
+        'Pilihan 1, Pretest. Pilihan 2, Posttest. Jawab dengan nomor atau sebut pilihanmu.',
       );
-    }
-    if (!mounted || !_isCurrentRoute) return;
-    if (!await guide.canStartListeningAutomatically()) {
-      if (!mounted || !_isCurrentRoute) return;
-      await guide.speak('Ketuk area layar untuk memilih dengan suara.');
-      return;
     }
     if (!mounted || !_isCurrentRoute) return;
     await _listenForChoice();
@@ -123,28 +77,16 @@ class _LearningHubPageState extends State<LearningHubPage> {
     if (guide == null || _listeningForChoice || !mounted) return;
     _listeningForChoice = true;
     try {
-      final ready = await guide.prepareListening(
-        preferServerTranscription: true,
-      );
-      if (!mounted || !_isCurrentRoute) return;
-      if (ready != VoiceStatus.idle) {
-        await guide.speak(guide.messageFor(ready));
-        return;
-      }
-      // Haptic/click cue: Nara has stopped talking, the microphone is open.
-      await guide.signalListeningReady();
-      // Jeda stabilisasi sebelum recognizer menyala agar kata pertama
-      // pengguna tidak tertelan sisa ucapan atau bunyi kue.
-      await settleBeforeListening();
       final result = await guide.listenOnce(
-        timeout: const Duration(seconds: 30),
+        timeout: const Duration(seconds: 15),
         preferServerTranscription: true,
       );
       if (!mounted || !_isCurrentRoute) return;
+      if (result.status == VoiceStatus.cancelled) return;
       if (result.status != VoiceStatus.recognized) {
         await guide.speak(
           result.status == VoiceStatus.noSpeech
-              ? 'Nara belum mendengar pilihanmu. Kamu masih bisa memilih dari daftar, atau ketuk area layar untuk mencoba lagi.'
+              ? 'Nara belum mendengar pilihanmu. Kamu bisa memilih Pretest atau Posttest dari layar.'
               : guide.messageFor(result.status),
         );
         return;
@@ -152,26 +94,17 @@ class _LearningHubPageState extends State<LearningHubPage> {
       final selected = _matchChoice(result.transcript ?? '');
       if (selected == null) {
         await guide.speak(
-          'Nara belum mengenali pilihanmu. Sebut materi, video, pretest, atau posttest, atau ketuk area layar untuk mencoba lagi.',
+          'Nara belum mengenali pilihanmu. Sebut pilihan 1 pretest, atau pilihan 2 posttest.',
         );
         return;
       }
-      const titles = [
-        'Materi Pembelajaran',
-        'Video Pembelajaran',
-        'Pretest',
-        'Posttest',
-      ];
+      const titles = ['Pretest', 'Posttest'];
       await guide.speak('Baik, kita buka ${titles[selected]}.');
       if (!mounted || !_isCurrentRoute) return;
       switch (selected) {
         case 0:
-          _openModules();
-        case 1:
-          _openVideos();
-        case 2:
           _openAssessment(AssessmentKind.pretest);
-        case 3:
+        case 1:
           _openAssessment(AssessmentKind.posttest);
       }
     } finally {
@@ -186,27 +119,24 @@ class _LearningHubPageState extends State<LearningHubPage> {
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
     if (words.isEmpty) return null;
-    const numberWords = ['satu', 'dua', 'tiga', 'empat'];
-    const ordinalWords = ['pertama', 'kedua', 'ketiga', 'keempat'];
-    const titles = [
-      'materi pembelajaran',
-      'video pembelajaran',
-      'pretest',
-      'posttest',
-    ];
-    const distinctive = ['materi', 'video', 'pretest', 'posttest'];
     final tokens = words.split(' ');
-    for (var i = 0; i < titles.length; i++) {
-      if (words.contains(titles[i]) ||
-          words.contains('pilihan ${i + 1}') ||
-          words.contains('nomor ${i + 1}') ||
-          tokens.contains(numberWords[i]) ||
-          tokens.contains(ordinalWords[i])) {
-        return i;
-      }
+    if (words.contains('pretest') ||
+        words.contains('pre test') ||
+        words.contains('pilihan 1') ||
+        words.contains('nomor 1') ||
+        tokens.contains('1') ||
+        tokens.contains('satu') ||
+        tokens.contains('pertama')) {
+      return 0;
     }
-    for (var i = 0; i < distinctive.length; i++) {
-      if (tokens.contains(distinctive[i])) return i;
+    if (words.contains('posttest') ||
+        words.contains('post test') ||
+        words.contains('pilihan 2') ||
+        words.contains('nomor 2') ||
+        tokens.contains('2') ||
+        tokens.contains('dua') ||
+        tokens.contains('kedua')) {
+      return 1;
     }
     return null;
   }
@@ -227,7 +157,7 @@ class _LearningHubPageState extends State<LearningHubPage> {
         onPressed: () => Navigator.of(context).pop(),
         icon: const Icon(Icons.arrow_back_rounded),
       ),
-      title: const Text('Belajar'),
+      title: const Text('Kuis'),
     ),
     body: SafeArea(
       // Tapping empty screen space activates Nara's choice microphone.
@@ -250,30 +180,10 @@ class _LearningHubPageState extends State<LearningHubPage> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Belajar selangkah demi selangkah. Kamu boleh berhenti atau meminta bantuan kapan saja.',
+                    'Pilih Pretest untuk cek awal atau Posttest setelah belajar materi.',
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
                   const SizedBox(height: 18),
-                  _HubCard(
-                    title: 'Materi Pembelajaran',
-                    description:
-                        '${learningModules.length} modul dengan bacaan, aktivitas pilihan, dan latihan.',
-                    status:
-                        '${widget.progress.completedCount} dari ${learningModules.length} modul selesai · tersimpan di perangkat',
-                    icon: Icons.menu_book_rounded,
-                    color: const Color(0xFFE3F2EA),
-                    actionLabel: 'Buka Modul',
-                    onPressed: _openModules,
-                  ),
-                  _HubCard(
-                    title: 'Video Pembelajaran',
-                    description: 'Tonton video lalu baca ringkasan teks dari topik modul EquiLearn.',
-                    status: '${learningVideos.length} video tersedia',
-                    icon: Icons.play_circle_outline_rounded,
-                    color: const Color(0xFFFFE7DE),
-                    actionLabel: 'Lihat Video',
-                    onPressed: _openVideos,
-                  ),
                   _HubCard(
                     title: 'Pretest',
                     description:

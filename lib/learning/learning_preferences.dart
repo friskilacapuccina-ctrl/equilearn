@@ -20,7 +20,8 @@ class LearningPreferencesController extends ChangeNotifier {
   final Future<SharedPreferences> Function() _preferencesLoader;
   late final Future<void> _restoreFuture;
   final Map<LearningSupport, bool> _values = {
-    for (final support in LearningSupport.values) support: true,
+    for (final support in LearningSupport.values)
+      support: support != LearningSupport.largeText,
   };
   final Set<LearningSupport> _changedWhileRestoring = {};
   String? _voiceName;
@@ -53,7 +54,9 @@ class LearningPreferencesController extends ChangeNotifier {
       _voiceName = preferences.getString('equilearn.voice.name.v1');
       for (final support in LearningSupport.values) {
         if (!_changedWhileRestoring.contains(support)) {
-          _values[support] = preferences.getBool(_key(support)) ?? true;
+          _values[support] =
+              preferences.getBool(_key(support)) ??
+              (support != LearningSupport.largeText);
         }
       }
       notifyListeners();

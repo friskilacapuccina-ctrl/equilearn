@@ -37,20 +37,14 @@ class _VideoCatalogPageState extends State<VideoCatalogPage> {
 
   @override
   void dispose() {
-    unawaited(widget.voiceGuide?.cancelListening());
-    unawaited(widget.voiceGuide?.stopSpeaking());
     _searchFocus.dispose();
     super.dispose();
   }
 
   bool get _isCurrentRoute => ModalRoute.of(context)?.isCurrent ?? true;
 
-  /// Reads the catalogue aloud exactly once when the page opens and, when the
-  /// microphone can open without a permission prompt, listens for the video
-  /// the learner wants (same flow as the materials page). The flag plus the
-  /// re-entry guard make an announcement impossible to trigger twice: a
-  /// rebuild, a tap, or a listening turn that ends without an answer all fall
-  /// back to the short prompt instead of reading the whole list again.
+  /// Reads the catalogue aloud once when the page opens and immediately starts
+  /// listening for the video the learner wants.
   Future<void> _announceChoices() async {
     final guide = widget.voiceGuide;
     if (guide == null ||
@@ -87,12 +81,6 @@ class _VideoCatalogPageState extends State<VideoCatalogPage> {
         );
       }
       if (!mounted || !_isCurrentRoute) return;
-      if (!await guide.canStartListeningAutomatically()) {
-        if (!mounted || !_isCurrentRoute) return;
-        await guide.speak('Ketuk area layar untuk memilih video dengan suara.');
-        return;
-      }
-      if (!mounted || !_isCurrentRoute) return;
       await _listenForChoice();
     } finally {
       _isAnnouncing = false;
@@ -104,30 +92,16 @@ class _VideoCatalogPageState extends State<VideoCatalogPage> {
     if (guide == null || _listeningForChoice || !mounted) return;
     _listeningForChoice = true;
     try {
-      final ready = await guide.prepareListening(
-        preferServerTranscription: true,
-      );
-      if (!mounted || !_isCurrentRoute) return;
-      if (ready != VoiceStatus.idle) {
-        await guide.speak(guide.messageFor(ready));
-        return;
-      }
-      // Haptic/click cue: Nara has stopped talking, the microphone is open.
-      await guide.signalListeningReady();
-      // Jeda stabilisasi: beri waktu kue mikrofon benar-benar selesai sebelum
-      // recognizer menyala agar kata pertama tidak terpotong.
-      await settleBeforeListening();
       final result = await guide.listenOnce(
-        timeout: const Duration(seconds: 30),
+        timeout: const Duration(seconds: 15),
         preferServerTranscription: true,
       );
       if (!mounted || !_isCurrentRoute) return;
+      if (result.status == VoiceStatus.cancelled) return;
       if (result.status != VoiceStatus.recognized) {
-        // Mikrofon selesai tanpa jawaban: cukup umpan balik singkat. Tidak ada
-        // pengumuman ulang, tidak ada listen otomatis kedua.
         await guide.speak(
           result.status == VoiceStatus.noSpeech
-              ? 'Nara belum mendengar pilihanmu. Kamu masih bisa memilih video dari daftar, atau ketuk area layar untuk mencoba lagi.'
+              ? 'Nara belum mendengar pilihanmu. Kamu masih bisa memilih video dari daftar.'
               : guide.messageFor(result.status),
         );
         return;
@@ -135,7 +109,7 @@ class _VideoCatalogPageState extends State<VideoCatalogPage> {
       final selected = _matchVideoChoice(result.transcript ?? '');
       if (selected == null) {
         await guide.speak(
-          'Nara belum mengenali pilihanmu. Sebut nomor atau judul video, atau ketuk area layar untuk mencoba lagi.',
+          'Nara belum mengenali pilihanmu. Sebut nomor atau judul video.',
         );
         return;
       }
@@ -455,33 +429,23 @@ class _VideoDemoPageState extends State<VideoDemoPage> {
   Future<void> _readSummary() async {
     try {
       await _voiceGuide.speak(
-        'Yuk, kita simak ringkasan ${widget.video.title}. ${widget.video.description}. ${widget.video.textAlternative}',
+        'Yuk, kita simak ringkasan ${widget.video.title}. ${widget.video.description}. ${widget.video.textAlternative}. Katakan ulangi, selesai, atau kembali.',
       );
     } catch (_) {}
   }
 
-  /// After the summary Nara opens the microphone for commands (ulangi,
-  /// selesai, kembali), but only when that cannot trigger a permission
-  /// prompt; otherwise Nara invites the tap that may ask for permission.
+  /// After the summary Nara immediately opens the microphone for commands
+  /// (ulangi, selesai, kembali) without requiring a screen tap.
   Future<void> _maybeAutoListenForCommands() async {
     if (!mounted || !_isCurrentRoute || _isListeningForVoice) return;
-    if (!await _voiceGuide.canStartListeningAutomatically()) {
-      if (!mounted || !_isCurrentRoute) return;
-      setState(
-        () => _voiceHint = 'Ketuk area layar untuk memberi perintah suara.',
-      );
-      await _voiceGuide.speak('Ketuk area layar untuk memberi perintah suara.');
-      return;
-    }
-    if (!mounted || !_isCurrentRoute) return;
     await _listenForCommands();
   }
 
-  /// Tap on empty screen space: starts (or repeats) the command microphone.
-  /// The player, buttons, and playback controls win the gesture arena first,
-  /// so their taps never land here.
+  /// Tap on empty screen space: repeats the command microphone prompt.
   Future<void> _handleScreenTap() async {
     if (_isListeningForVoice) return;
+    await _voiceGuide.speak('Katakan ulangi, selesai, atau kembali.');
+    if (!mounted || !_isCurrentRoute) return;
     await _listenForCommands();
   }
 
@@ -493,27 +457,12 @@ class _VideoDemoPageState extends State<VideoDemoPage> {
       _voiceHint = 'Nara sedang menyiapkan mikrofon.';
     });
     try {
-      // Started from a tap on empty screen space, so permission is requested
-      // inside that user gesture.
-      final permission = await _voiceGuide.prepareListening(
-        preferServerTranscription: true,
-      );
-      if (!mounted || listeningTurn != _voiceTurn) return;
-      if (permission != VoiceStatus.idle) {
-        final message = _voiceGuide.messageFor(permission);
-        if (mounted) setState(() => _voiceHint = message);
-        await _voiceGuide.speak(message);
-        return;
+      if (mounted) {
+        setState(
+          () => _voiceHint =
+              'Nara mendengarkan. Katakan ulangi, selesai, atau kembali.',
+        );
       }
-      await _voiceGuide.speak(
-        'Nara mendengarkan. Katakan ulangi, selesai, atau kembali.',
-      );
-      if (!mounted || listeningTurn != _voiceTurn) return;
-      // Haptic/click cue: Nara has stopped talking, the microphone is open.
-      await _voiceGuide.signalListeningReady();
-      // Jeda stabilisasi agar kata pertama perintah tidak tertelan sisa
-      // ucapan atau bunyi kue mikrofon.
-      await settleBeforeListening();
       final result = await _voiceGuide.listenOnce(
         timeout: const Duration(seconds: 15),
         preferServerTranscription: true,
@@ -569,9 +518,11 @@ class _VideoDemoPageState extends State<VideoDemoPage> {
 
   @override
   void dispose() {
-    unawaited(_voiceGuide.cancelListening());
-    unawaited(_voiceGuide.stopSpeaking());
-    if (_ownsVoiceGuide) unawaited(_voiceGuide.disposeVoiceGuide());
+    if (_ownsVoiceGuide) {
+      unawaited(_voiceGuide.cancelListening());
+      unawaited(_voiceGuide.stopSpeaking());
+      unawaited(_voiceGuide.disposeVoiceGuide());
+    }
     super.dispose();
   }
 
@@ -644,19 +595,29 @@ class _VideoDemoPageState extends State<VideoDemoPage> {
                         style: Theme.of(context).textTheme.bodyLarge,
                       ),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 12),
                     VoicePlaybackControls(
                       voiceGuide: _voiceGuide,
                       repeatLabel: 'Ulangi ringkasan',
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 10),
                     Semantics(
                       liveRegion: true,
-                      child: Text(
-                        _voiceHint ?? 'Ketuk area layar untuk perintah suara.',
-                        style: const TextStyle(
-                          color: Color(0xFF344D48),
-                          fontWeight: FontWeight.w600,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE3F2EA),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(
+                          _voiceHint ?? 'Nara mendengarkan perintah ulangi, selesai, atau kembali setelah ringkasan dibacakan.',
+                          style: const TextStyle(
+                            color: Color(0xFF173B38),
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ),

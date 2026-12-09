@@ -103,28 +103,22 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
     final listeningTurn = ++_activityVoiceTurn;
     setState(() {
       _isListeningForActivity = true;
-      _activityVoiceHint = 'Nara sedang menyiapkan mikrofon.';
+      _activityVoiceHint = 'Nara sedang mendengarkan jawabanmu.';
     });
     try {
-      final permission = await _voiceGuide.prepareListening(
+      final result = await _voiceGuide.listenOnce(
+        timeout: const Duration(seconds: 15),
         preferServerTranscription: true,
       );
       if (!mounted || listeningTurn != _activityVoiceTurn) return;
-      if (permission != VoiceStatus.idle) {
-        final message = _voiceGuide.messageFor(permission);
-        if (mounted) setState(() => _activityVoiceHint = message);
-        await _speakText(message);
+      if (result.status == VoiceStatus.cancelled) {
+        setState(
+          () => _activityVoiceHint = _voiceGuide.messageFor(
+            VoiceStatus.cancelled,
+          ),
+        );
         return;
       }
-      await _speakText(
-        'Nara mendengarkan jawabanmu. Sebutkan nomor pilihan atau jawab dengan kata-katamu sendiri.',
-      );
-      if (!mounted || listeningTurn != _activityVoiceTurn) return;
-      final result = await _voiceGuide.listenOnce(
-        timeout: const Duration(seconds: 8),
-        preferServerTranscription: true,
-      );
-      if (!mounted || listeningTurn != _activityVoiceTurn) return;
       if (result.status != VoiceStatus.recognized) {
         final message = _voiceGuide.messageFor(result.status);
         setState(() => _activityVoiceHint = message);
@@ -140,7 +134,6 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
         return;
       }
       setState(() => _activityVoiceHint = 'Nara berhenti mendengarkan.');
-      await _speakText('Nara berhenti mendengarkan.');
       await _chooseActivity(choice, fromVoice: true);
     } finally {
       if (mounted && listeningTurn == _activityVoiceTurn) {
@@ -164,7 +157,7 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
   Future<void> _speakActivity() async {
     final activity = widget.module.activity;
     await _speakLessonWithVoiceCommands(
-      'Sekarang aktivitas kecil, ya. ${activity.title}. ${activity.instruction}. ${_spokenActivityOptions()}',
+      'Sekarang aktivitas kecil, ya. ${activity.title}. ${activity.instruction}. ${_spokenActivityOptions()}. Sebutkan nomor pilihan atau jawab dengan kata-katamu sendiri.',
     );
     if (mounted && !_narrationPaused && _activityChoice == null) {
       await _listenForActivityAnswer();
@@ -186,15 +179,6 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
 
   Future<void> _listenForLessonCommand(String lastSentence) async {
     if (!_lessonVoiceCommandsAvailable || !mounted) return;
-    final ready = await _voiceGuide.prepareListening();
-    if (!mounted) return;
-    if (ready != VoiceStatus.idle) {
-      _lessonVoiceCommandsAvailable = false;
-      if (mounted) {
-        setState(() => _activityVoiceHint = _voiceGuide.messageFor(ready));
-      }
-      return;
-    }
     final result = await _voiceGuide.listenOnce(
       timeout: const Duration(seconds: 4),
       fallbackOnNoSpeech: false,
@@ -276,17 +260,8 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
 
   Future<void> _waitForLessonResume(String lastSentence) async {
     while (mounted && _narrationPaused && _lessonVoiceCommandsAvailable) {
-      final ready = await _voiceGuide.prepareListening();
-      if (!mounted) return;
-      if (ready != VoiceStatus.idle) {
-        _lessonVoiceCommandsAvailable = false;
-        if (mounted) {
-          setState(() => _activityVoiceHint = _voiceGuide.messageFor(ready));
-        }
-        return;
-      }
       final result = await _voiceGuide.listenOnce(
-        timeout: const Duration(seconds: 8),
+        timeout: const Duration(seconds: 15),
       );
       if (!mounted) return;
       if (result.status == VoiceStatus.cancelled) return;
@@ -567,9 +542,11 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
 
   @override
   void dispose() {
-    unawaited(_voiceGuide.cancelListening());
-    unawaited(_voiceGuide.stopSpeaking());
-    if (_ownsVoiceGuide) unawaited(_voiceGuide.disposeVoiceGuide());
+    if (_ownsVoiceGuide) {
+      unawaited(_voiceGuide.cancelListening());
+      unawaited(_voiceGuide.stopSpeaking());
+      unawaited(_voiceGuide.disposeVoiceGuide());
+    }
     _contentScrollController.dispose();
     super.dispose();
   }
@@ -640,44 +617,33 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                     ),
                   ),
                 const SizedBox(height: 12),
-                if (widget.preferences?.readAloud ?? true)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 16),
-                    child: Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: _isSpeaking || _narrationActive
-                              ? null
-                              : _speakModule,
-                          icon: const Icon(Icons.volume_up_rounded),
-                          label: const Text('Bacakan seluruh materi'),
-                        ),
-                        if (_narrationPaused && !_lessonReadComplete)
-                          OutlinedButton.icon(
+                if (widget.preferences?.readAloud ?? true) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: _narrationPaused && !_lessonReadComplete
+                        ? FilledButton.icon(
                             onPressed: _resumeLesson,
                             icon: const Icon(Icons.play_arrow_rounded),
-                            label: const Text('Lanjutkan materi'),
+                            label: const Text('Lanjutkan bacaan materi'),
+                          )
+                        : FilledButton.icon(
+                            onPressed: _isSpeaking || _narrationActive
+                                ? null
+                                : _speakModule,
+                            icon: const Icon(Icons.volume_up_rounded),
+                            label: const Text('Bacakan seluruh materi'),
                           ),
-                        if (_isSpeaking || _narrationActive)
-                          OutlinedButton.icon(
-                            onPressed: _pauseLessonFromButton,
-                            icon: const Icon(Icons.stop_rounded),
-                            label: const Text('Jeda bacaan'),
-                          ),
-                      ],
-                    ),
-                  )
-                else
-                  const _AvailabilityNote(
-                    icon: Icons.volume_off_outlined,
-                    message: 'Suara otomatis sedang mati. Kamu bisa menyalakannya kembali di Cara Belajar.',
                   ),
-                if (widget.preferences?.readAloud ?? true)
+                  const SizedBox(height: 10),
                   VoicePlaybackControls(
                     voiceGuide: _voiceGuide,
                     repeatLabel: 'Ulangi materi',
+                  ),
+                ] else
+                  const _AvailabilityNote(
+                    icon: Icons.volume_off_outlined,
+                    message: 'Suara otomatis sedang mati. Kamu bisa menyalakannya kembali di Cara Belajar.',
                   ),
                 const SizedBox(height: 20),
                 Text(
@@ -695,44 +661,67 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                     'Bagian ${_sectionIndex + 1} dari ${module.sections.length}',
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 8,
+                  const SizedBox(height: 10),
+                  Row(
                     children: [
-                      OutlinedButton.icon(
-                        onPressed: _sectionIndex > 0 || _showActivity
-                            ? () async {
-                                await _pauseLessonFromButton();
-                                if (_showActivity) {
-                                  await _showSection(_sectionIndex);
-                                } else {
-                                  await _showSection(_sectionIndex - 1);
-                                }
-                                _speakCurrentStep();
-                              }
-                            : null,
-                        icon: const Icon(Icons.arrow_back_rounded),
-                        label: const Text('Sebelumnya'),
-                      ),
-                      if (!_showActivity)
-                        FilledButton.icon(
-                          onPressed: () async {
-                            await _pauseLessonFromButton();
-                            if (_sectionIndex < module.sections.length - 1) {
-                              await _showSection(_sectionIndex + 1);
-                            } else {
-                              setState(() => _showActivity = true);
-                            }
-                            _speakCurrentStep();
-                          },
-                          icon: const Icon(Icons.arrow_forward_rounded),
-                          label: Text(
-                            _sectionIndex < module.sections.length - 1
-                                ? 'Bagian berikutnya'
-                                : 'Lanjut ke aktivitas',
+                      Expanded(
+                        child: SizedBox(
+                          height: 48,
+                          child: OutlinedButton.icon(
+                            onPressed: _sectionIndex > 0 || _showActivity
+                                ? () async {
+                                    await _pauseLessonFromButton();
+                                    if (_showActivity) {
+                                      await _showSection(_sectionIndex);
+                                    } else {
+                                      await _showSection(_sectionIndex - 1);
+                                    }
+                                    _speakCurrentStep();
+                                  }
+                                : null,
+                            icon: const Icon(
+                              Icons.arrow_back_rounded,
+                              size: 18,
+                            ),
+                            label: const FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text('Sebelumnya'),
+                            ),
                           ),
                         ),
+                      ),
+                      if (!_showActivity) ...[
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: SizedBox(
+                            height: 48,
+                            child: FilledButton.icon(
+                              onPressed: () async {
+                                await _pauseLessonFromButton();
+                                if (_sectionIndex <
+                                    module.sections.length - 1) {
+                                  await _showSection(_sectionIndex + 1);
+                                } else {
+                                  setState(() => _showActivity = true);
+                                }
+                                _speakCurrentStep();
+                              },
+                              icon: const Icon(
+                                Icons.arrow_forward_rounded,
+                                size: 18,
+                              ),
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  _sectionIndex < module.sections.length - 1
+                                      ? 'Berikutnya'
+                                      : 'Ke Aktivitas',
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ] else
@@ -761,6 +750,12 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                       key: ValueKey('activity-option-$index'),
                       text: activity.options[index],
                       selected: _activityChoice == index,
+                      isCorrectOption:
+                          _activityChoice != null &&
+                          index == activity.correctIndex,
+                      isWrongSelected:
+                          _activityChoice == index &&
+                          index != activity.correctIndex,
                       onPressed: () => _chooseActivity(index),
                     ),
                   if (_activityChoice != null) ...[
@@ -773,10 +768,11 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                     ),
                   ],
                 ],
-                const SizedBox(height: 24),
+                const SizedBox(height: 20),
                 if (!requireLessonCompletion || _lessonReadComplete)
                   SizedBox(
-                    height: 54,
+                    width: double.infinity,
+                    height: 52,
                     child: FilledButton.icon(
                       key: const ValueKey('module-quiz-start'),
                       onPressed: () => Navigator.of(context).push(
@@ -800,15 +796,17 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                 if (_lessonReadComplete) ...[
                   const SizedBox(height: 10),
                   SizedBox(
-                    height: 54,
+                    width: double.infinity,
+                    height: 50,
                     child: FilledButton.icon(
                       onPressed: () => _resolveLessonChoice(_VoiceIntent.next),
                       icon: const Icon(Icons.arrow_forward_rounded),
                       label: const Text('Lanjut ke materi berikutnya'),
                     ),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   SizedBox(
+                    width: double.infinity,
                     height: 50,
                     child: OutlinedButton.icon(
                       onPressed: () =>
@@ -818,36 +816,57 @@ class _ModuleDetailPageState extends State<ModuleDetailPage> {
                     ),
                   ),
                 ],
+                const SizedBox(height: 14),
                 Semantics(
                   liveRegion: true,
-                  child: Text(
-                    _activityVoiceHint ??
-                        (_isListeningForActivity
-                            ? 'Nara sedang mendengarkan jawaban.'
-                            : 'Mikrofon mati. Pilih Jawab dengan suara untuk mengaktifkannya.'),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  key: const ValueKey('activity-voice-answer'),
-                  onPressed: _activityChoice != null
-                      ? null
-                      : _isListeningForActivity
-                      ? _cancelActivityListening
-                      : _listenForActivityAnswer,
-                  icon: Icon(
-                    _isListeningForActivity
-                        ? Icons.stop_circle_outlined
-                        : Icons.mic_rounded,
-                  ),
-                  label: Text(
-                    _isListeningForActivity
-                        ? 'Berhenti mendengarkan'
-                        : 'Jawab dengan suara',
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFE3F2EA),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Text(
+                      _activityVoiceHint ??
+                          (_isListeningForActivity
+                              ? 'Nara sedang mendengarkan jawaban.'
+                              : 'Nara siap mendengarkan jawaban aktivitas dengan suara.'),
+                      style: const TextStyle(
+                        color: Color(0xFF173B38),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 10),
                 SizedBox(
+                  width: double.infinity,
+                  height: 50,
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('activity-voice-answer'),
+                    onPressed: _activityChoice != null
+                        ? null
+                        : _isListeningForActivity
+                        ? _cancelActivityListening
+                        : _listenForActivityAnswer,
+                    icon: Icon(
+                      _isListeningForActivity
+                          ? Icons.stop_circle_outlined
+                          : Icons.mic_rounded,
+                    ),
+                    label: Text(
+                      _isListeningForActivity
+                          ? 'Berhenti mendengarkan'
+                          : 'Jawab dengan suara',
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
                   height: 50,
                   child: OutlinedButton.icon(
                     onPressed: () => Navigator.of(context).pop(),
@@ -935,58 +954,82 @@ class _ActivityOption extends StatelessWidget {
     super.key,
     required this.text,
     required this.selected,
+    required this.isCorrectOption,
+    required this.isWrongSelected,
     required this.onPressed,
   });
 
   final String text;
   final bool selected;
+  final bool isCorrectOption;
+  final bool isWrongSelected;
   final VoidCallback onPressed;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 8),
-    child: Semantics(
-      button: true,
-      selected: selected,
-      label: text,
-      onTap: onPressed,
-      child: ExcludeSemantics(
-        child: Material(
-          color: selected ? const Color(0xFFE3F2EA) : const Color(0xFFFFFBF4),
-          borderRadius: BorderRadius.circular(13),
-          child: InkWell(
-            onTap: onPressed,
+  Widget build(BuildContext context) {
+    final background = isCorrectOption
+        ? const Color(0xFFDDF3E4)
+        : isWrongSelected
+        ? const Color(0xFFFDE8E8)
+        : const Color(0xFFFFFBF4);
+    final borderColor = isCorrectOption
+        ? const Color(0xFF1E7A46)
+        : isWrongSelected
+        ? const Color(0xFFC62828)
+        : const Color(0xFFB8C7C1);
+    final iconColor = isCorrectOption
+        ? const Color(0xFF1E7A46)
+        : isWrongSelected
+        ? const Color(0xFFC62828)
+        : const Color(0xFF145B50);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: text,
+        onTap: onPressed,
+        child: ExcludeSemantics(
+          child: Material(
+            color: background,
             borderRadius: BorderRadius.circular(13),
-            child: Container(
-              constraints: const BoxConstraints(minHeight: 56),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(13),
-                border: Border.all(
-                  color: selected
-                      ? const Color(0xFF145B50)
-                      : const Color(0xFFB8C7C1),
-                  width: selected ? 2 : 1,
+            child: InkWell(
+              onTap: onPressed,
+              borderRadius: BorderRadius.circular(13),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 56),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
                 ),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    selected
-                        ? Icons.check_circle
-                        : Icons.radio_button_unchecked,
-                    color: const Color(0xFF145B50),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(13),
+                  border: Border.all(
+                    color: borderColor,
+                    width: isCorrectOption || isWrongSelected ? 2 : 1,
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(child: Text(text)),
-                ],
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      isCorrectOption
+                          ? Icons.check_circle_rounded
+                          : isWrongSelected
+                          ? Icons.cancel_rounded
+                          : Icons.radio_button_unchecked,
+                      color: iconColor,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(child: Text(text)),
+                  ],
+                ),
               ),
             ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _ActivityFeedback extends StatelessWidget {
@@ -1001,13 +1044,21 @@ class _ActivityFeedback extends StatelessWidget {
     child: Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: isCorrect ? const Color(0xFFE3F2EA) : const Color(0xFFFFF1C9),
+        color: isCorrect ? const Color(0xFFDDF3E4) : const Color(0xFFFDE8E8),
         borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isCorrect ? const Color(0xFF1E7A46) : const Color(0xFFC62828),
+        ),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.lightbulb_outline, color: Color(0xFF174638)),
+          Icon(
+            isCorrect ? Icons.check_circle_rounded : Icons.cancel_rounded,
+            color: isCorrect
+                ? const Color(0xFF1E7A46)
+                : const Color(0xFFC62828),
+          ),
           const SizedBox(width: 8),
           Expanded(child: Text(message)),
         ],

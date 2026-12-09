@@ -43,7 +43,7 @@ class VoiceRecognitionResult {
 /// TTS (atau klik kue) sehingga kata pertama pengguna terpotong; setiap giliran
 /// mendengarkan menunggu di sini lebih dulu.
 Future<void> settleBeforeListening() =>
-    Future<void>.delayed(const Duration(milliseconds: 450));
+    Future<void>.delayed(const Duration(milliseconds: 300));
 
 /// Owns the app's single TTS engine and voice-input session.
 ///
@@ -98,6 +98,7 @@ class VoiceGuide extends ChangeNotifier {
   bool _speechPaused = false;
   bool _speechPlaying = false;
   Completer<VoiceRecognitionResult>? _activeRecognition;
+  Completer<void>? _listeningStartedCompleter;
   String _latestRecognizedWords = '';
   String? _speechErrorCode;
   bool _speechErrorPermanent = false;
@@ -457,6 +458,8 @@ class VoiceGuide extends ChangeNotifier {
     void handleStatus(String status) {
       if (status == 'listening') {
         _setStatus(VoiceStatus.listening);
+        final started = _listeningStartedCompleter;
+        if (started != null && !started.isCompleted) started.complete();
       } else if (status == 'notListening' || status == 'done') {
         final active = _activeRecognition;
         if (active != null && !active.isCompleted) {
@@ -525,8 +528,13 @@ class VoiceGuide extends ChangeNotifier {
       'lima, enam, tujuh. Materi EquiLearn.';
 
   /// Starts a single bounded listening turn. It never restarts on its own.
+  ///
+  /// Prepares/initializes speech recognition first, starts listening and waits
+  /// until the microphone is actively recording (plus a 300 ms stabilization
+  /// delay), and only then plays [signalListeningReady] so the learner's first
+  /// spoken word is never clipped.
   Future<VoiceRecognitionResult> listenOnce({
-    Duration timeout = const Duration(seconds: 10),
+    Duration timeout = const Duration(seconds: 15),
     bool fallbackOnNoSpeech = true,
     bool preferServerTranscription = false,
     bool preferBrowserRecognition = true,
@@ -540,14 +548,20 @@ class VoiceGuide extends ChangeNotifier {
         _serverListenOperation != null) {
       return const VoiceRecognitionResult(VoiceStatus.listening);
     }
+    final prepStatus = await prepareListening(
+      preferServerTranscription: preferServerTranscription,
+    );
+    if (prepStatus != VoiceStatus.idle) {
+      return VoiceRecognitionResult(prepStatus);
+    }
     // The built-in speech_to_text service needs no backend, so a working
     // microphone keeps working after navigating back to this page. Try it
     // first on every platform; only reach for the transcription endpoint
     // when speech_to_text itself cannot run on this device.
     if (preferServerTranscription && _transcriptionEndpoint != null) {
       if (await initialize()) {
-        final deviceResult = await listenOnce(
-          timeout: timeout,
+        final deviceResult = await _listenWithDeviceRecognizer(
+          timeout,
           fallbackOnNoSpeech: false,
           allowServerFallback: false,
         );
@@ -585,6 +599,18 @@ class VoiceGuide extends ChangeNotifier {
       );
     }
 
+    return _listenWithDeviceRecognizer(
+      timeout,
+      fallbackOnNoSpeech: fallbackOnNoSpeech,
+      allowServerFallback: allowServerFallback,
+    );
+  }
+
+  Future<VoiceRecognitionResult> _listenWithDeviceRecognizer(
+    Duration timeout, {
+    bool fallbackOnNoSpeech = true,
+    bool allowServerFallback = true,
+  }) async {
     if (!await initialize()) {
       if (allowServerFallback && _transcriptionEndpoint != null) {
         return await _listenWithServerTranscriptionOnce(timeout);
@@ -623,13 +649,15 @@ class VoiceGuide extends ChangeNotifier {
         return const VoiceRecognitionResult(VoiceStatus.unavailable);
       }
 
+      final listeningStarted = Completer<void>();
+      _listeningStartedCompleter = listeningStarted;
       await _speech.listen(
         listenOptions: SpeechListenOptions(
           localeId: localeId,
           listenFor: timeout,
-          pauseFor: timeout <= const Duration(seconds: 3)
-              ? const Duration(milliseconds: 900)
-              : const Duration(seconds: 2),
+          pauseFor: timeout <= const Duration(seconds: 4)
+              ? const Duration(milliseconds: 1200)
+              : const Duration(seconds: 4),
           partialResults: true,
           cancelOnError: true,
           listenMode: ListenMode.confirmation,
@@ -649,7 +677,33 @@ class VoiceGuide extends ChangeNotifier {
           }
         },
       );
-      _setStatus(VoiceStatus.listening);
+      if (_speech.isListening && !listeningStarted.isCompleted) {
+        listeningStarted.complete();
+      }
+      await Future.any([
+        listeningStarted.future,
+        result.future,
+        Future<void>.delayed(const Duration(milliseconds: 600)),
+      ]);
+      if (identical(_listeningStartedCompleter, listeningStarted)) {
+        _listeningStartedCompleter = null;
+      }
+      if (!result.isCompleted &&
+          !_disposed &&
+          _status != VoiceStatus.cancelled) {
+        _setStatus(VoiceStatus.listening);
+        // Jeda stabilisasi 300 ms setelah mikrofon berstatus aktif merekam,
+        // sebelum tanda siap bicara diputar agar kata pertama tertangkap penuh.
+        await Future.any([
+          Future<void>.delayed(const Duration(milliseconds: 300)),
+          result.future,
+        ]);
+        if (!result.isCompleted &&
+            !_disposed &&
+            _status == VoiceStatus.listening) {
+          await signalListeningReady();
+        }
+      }
       final outcome = await result.future.timeout(
         timeout + const Duration(seconds: 2),
         onTimeout: () {
@@ -678,6 +732,7 @@ class VoiceGuide extends ChangeNotifier {
       if (outcome.status != VoiceStatus.cancelled) _setStatus(outcome.status);
       return outcome;
     } catch (error) {
+      _listeningStartedCompleter = null;
       _activeRecognition = null;
       try {
         await _speech.stop();
@@ -948,6 +1003,15 @@ class VoiceGuide extends ChangeNotifier {
         onDone: () => unawaited(finish()),
       );
       maximumTimer = Timer(timeout, () => unawaited(finish()));
+      await Future.any([
+        Future<void>.delayed(const Duration(milliseconds: 300)),
+        result.future,
+      ]);
+      if (!result.isCompleted &&
+          !_disposed &&
+          _status == VoiceStatus.listening) {
+        await signalListeningReady();
+      }
       return await result.future;
     } catch (error) {
       _transcriptionFailure = 'mikrofon gagal (${error.runtimeType})';
@@ -1100,6 +1164,15 @@ class VoiceGuide extends ChangeNotifier {
         },
       );
       maximumTimer = Timer(timeout, () => unawaited(finish()));
+      await Future.any([
+        Future<void>.delayed(const Duration(milliseconds: 300)),
+        result.future,
+      ]);
+      if (!result.isCompleted &&
+          !_disposed &&
+          _status == VoiceStatus.listening) {
+        await signalListeningReady();
+      }
       final words = await result.future.timeout(
         timeout + const Duration(seconds: 8),
         onTimeout: () async {
@@ -1542,6 +1615,9 @@ class VoiceGuide extends ChangeNotifier {
   }
 
   Future<void> cancelListening() async {
+    final started = _listeningStartedCompleter;
+    _listeningStartedCompleter = null;
+    if (started != null && !started.isCompleted) started.complete();
     final cancelServer = _cancelServerListening;
     if (cancelServer != null) await cancelServer();
     final cancelWhisper = _cancelWhisperRecognition;
@@ -1662,7 +1738,7 @@ class VoiceGuide extends ChangeNotifier {
 class VoicePlaybackControls extends StatelessWidget {
   const VoicePlaybackControls({
     required this.voiceGuide,
-    this.repeatLabel = 'Ulangi bacaan',
+    this.repeatLabel = 'Ulangi',
     super.key,
   });
 
@@ -1670,44 +1746,104 @@ class VoicePlaybackControls extends StatelessWidget {
   final String repeatLabel;
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: voiceGuide,
-    builder: (context, _) => Wrap(
-      spacing: 8,
-      runSpacing: 4,
-      children: [
-        OutlinedButton.icon(
-          onPressed: voiceGuide.hasSpeechToRepeat
-              ? voiceGuide.repeatSpeaking
-              : null,
-          icon: const Icon(Icons.replay_rounded),
-          label: Text(repeatLabel),
-        ),
-        OutlinedButton.icon(
-          onPressed: voiceGuide.isSpeechPaused
-              ? voiceGuide.resumeSpeaking
-              : voiceGuide.isSpeaking
-              ? voiceGuide.pauseSpeaking
-              : null,
-          icon: Icon(
-            voiceGuide.isSpeechPaused
-                ? Icons.play_arrow_rounded
-                : Icons.pause_rounded,
-          ),
-          label: Text(
-            voiceGuide.isSpeechPaused ? 'Lanjutkan bacaan' : 'Jeda bacaan',
-          ),
-        ),
-        OutlinedButton.icon(
-          onPressed: voiceGuide.isSpeaking || voiceGuide.isSpeechPaused
-              ? voiceGuide.stopSpeaking
-              : null,
-          icon: const Icon(Icons.stop_rounded),
-          label: const Text('Hentikan bacaan'),
-        ),
-      ],
-    ),
-  );
+  Widget build(BuildContext context) {
+    final buttonStyle = OutlinedButton.styleFrom(
+      minimumSize: const Size(0, 46),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+    );
+    return ListenableBuilder(
+      listenable: voiceGuide,
+      builder: (context, _) {
+        final pauseSemantic = voiceGuide.isSpeechPaused
+            ? 'Lanjutkan bacaan'
+            : 'Jeda bacaan';
+        final pauseShort = voiceGuide.isSpeechPaused ? 'Lanjut' : 'Jeda';
+        return Row(
+          children: [
+            Expanded(
+              child: Semantics(
+                button: true,
+                label: repeatLabel,
+                child: OutlinedButton(
+                  style: buttonStyle,
+                  onPressed: voiceGuide.hasSpeechToRepeat
+                      ? voiceGuide.repeatSpeaking
+                      : null,
+                  child: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.replay_rounded, size: 18),
+                        SizedBox(width: 6),
+                        Text('Ulangi'),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Semantics(
+                button: true,
+                label: pauseSemantic,
+                child: OutlinedButton(
+                  style: buttonStyle,
+                  onPressed: voiceGuide.isSpeechPaused
+                      ? voiceGuide.resumeSpeaking
+                      : voiceGuide.isSpeaking
+                      ? voiceGuide.pauseSpeaking
+                      : null,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          voiceGuide.isSpeechPaused
+                              ? Icons.play_arrow_rounded
+                              : Icons.pause_rounded,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(pauseShort),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Semantics(
+                button: true,
+                label: 'Hentikan bacaan',
+                child: OutlinedButton(
+                  style: buttonStyle,
+                  onPressed: voiceGuide.isSpeaking || voiceGuide.isSpeechPaused
+                      ? voiceGuide.stopSpeaking
+                      : null,
+                  child: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.stop_rounded, size: 18),
+                        SizedBox(width: 6),
+                        Text('Hentikan'),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
 }
 
 /// Maps a spoken answer onto one of [options]: a number, letter, ordinal, or

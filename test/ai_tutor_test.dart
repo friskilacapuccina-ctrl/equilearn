@@ -69,24 +69,13 @@ void main() {
   );
 
   testWidgets(
-    'dashboard membuka chat preview yang menandai backend belum aktif',
+    'dashboard tidak lagi menampilkan menu atau navigasi menuju AI Tutor',
     (WidgetTester tester) async {
       await _signIn(tester);
-      final tutorButton = find.widgetWithText(FilledButton, 'Buka AI Tutor');
-      await tester.scrollUntilVisible(
-        tutorButton,
-        240,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.tap(tutorButton);
-      await tester.pumpAndSettle();
-
-      expect(find.text('Teman Belajar EquiLearn'), findsOneWidget);
-      expect(find.textContaining('Layanan AI belum terhubung'), findsOneWidget);
-      expect(find.text('Jelaskan lebih mudah'), findsOneWidget);
-      expect(find.text('Berikan contoh'), findsOneWidget);
-      expect(find.text('Buatkan latihan'), findsOneWidget);
-      expect(find.textContaining('dibacakan otomatis'), findsOneWidget);
+      expect(find.text('AI Tutor'), findsNothing);
+      expect(find.text('Buka AI Tutor'), findsNothing);
+      expect(find.text('Teman Belajar EquiLearn'), findsNothing);
+      expect(find.text('Nara'), findsNothing);
     },
   );
 

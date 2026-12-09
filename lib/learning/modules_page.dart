@@ -120,7 +120,7 @@ class ModulesPage extends StatelessWidget {
                           crossAxisSpacing: 16,
                           mainAxisSpacing: 16,
                           mainAxisExtent: columns == 1
-                              ? (textScale > 1.1 ? 270 : 232)
+                              ? (textScale > 1.1 ? 250 : 212)
                               : null,
                           childAspectRatio: columns == 1 ? 2.2 : 1.36,
                         ),
@@ -338,10 +338,6 @@ class _AnnounceAvailableModules extends StatefulWidget {
 }
 
 class _AnnounceAvailableModulesState extends State<_AnnounceAvailableModules> {
-  // The shared voice guide survives page rebuilds and route changes. Track
-  // the first module prompt there so a rebuilt module list cannot start a
-  // second prompt while the child is answering.
-  static final Set<VoiceGuide> _announcedGuides = <VoiceGuide>{};
   bool _started = false;
 
   @override
@@ -351,21 +347,10 @@ class _AnnounceAvailableModulesState extends State<_AnnounceAvailableModules> {
   }
 
   Future<void> _announce() async {
-    if (_started ||
-        !mounted ||
-        !_isCurrentRoute ||
-        !_announcedGuides.add(widget.voiceGuide)) {
+    if (_started || !mounted || !_isCurrentRoute) {
       return;
     }
     _started = true;
-    final ready = await widget.voiceGuide.prepareListening(
-      preferServerTranscription: true,
-    );
-    if (!mounted || !_isCurrentRoute) return;
-    if (ready != VoiceStatus.idle) {
-      await widget.voiceGuide.speak(widget.voiceGuide.messageFor(ready));
-      return;
-    }
     await widget.voiceGuide.speak(
       'Kita akan belajar. Ada tujuh materi. Dengarkan pilihannya.',
     );
@@ -386,17 +371,12 @@ class _AnnounceAvailableModulesState extends State<_AnnounceAvailableModules> {
       if (!mounted || !_isCurrentRoute) return;
     }
     if (!mounted || !_isCurrentRoute) return;
-    // Haptic/click cue: Nara has stopped listing choices, the microphone is
-    // open for the answer.
-    await widget.voiceGuide.signalListeningReady();
-    // Jeda stabilisasi: kue mikrofon harus benar-benar selesai sebelum
-    // recognizer menyala, supaya kata pertama tidak terpotong.
-    await settleBeforeListening();
     final result = await widget.voiceGuide.listenOnce(
-      timeout: const Duration(seconds: 30),
+      timeout: const Duration(seconds: 15),
       preferServerTranscription: true,
     );
     if (!mounted || !_isCurrentRoute) return;
+    if (result.status == VoiceStatus.cancelled) return;
     if (result.status != VoiceStatus.recognized) {
       await widget.voiceGuide.speak(
         result.status == VoiceStatus.noSpeech
